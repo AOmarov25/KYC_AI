@@ -1,0 +1,135 @@
+groups:
+  - name: custody.tss
+    interval: 30s
+    rules:
+      # tss_share_loaded == 0 for > 2 min means a TSS node lost its share
+      # state (vault sealed, passphrase rotated without re-encrypt, or
+      # share file corrupted). 2-min hysteresis keeps boot ceremony
+      # (typically < 30s) from paging.
+      - alert: TSSShareNotLoaded
+        expr: |
+          tss_share_loaded == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: custody
+          phase: C1.1
+        annotations:
+          summary: "tss-node share not loaded on {{ $labels.instance }}"
+          description: |
+            tss-node share_loaded == 0 for >2m. Custody signing is
+            unavailable from this node. Check passphrase + wrap-key
+            in Vault and journalctl -u tss-node.
+          runbook_url: "https://github.com/kycai/kyc/blob/master/docs/ops/custody-tss-deploy.md"
+
+      # Sustained handshake failures from one peer to another = mTLS or
+      # network issue between two specific tss nodes. Threshold 0.1
+      # failures/sec = 6/min sustained.
+      - alert: TSSPeerHandshakeFailures
+        expr: |
+          sum by (instance, peer) (rate(tss_peer_handshake_failures_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: custody
+          phase: C1.1
+        annotations:
+          summary: "tss-node {{ $labels.instance }} can't talk to peer {{ $labels.peer }}"
+          description: |
+            mTLS handshake to peer is failing > 6/min. Check the CA
+            cert (custody-ca.crt) hasn't expired and that the peer
+            cert's SAN matches the dialed address.
+
+      # Sign failure rate matters more than absolute count — a few
+      # failed signs during high traffic are OK, sustained > 10% are not.
+      - alert: TSSSignFailureRate
+        expr: |
+          sum(rate(tss_sign_ops_total{result="failure"}[5m]))
+            / clamp_min(sum(rate(tss_sign_ops_total[5m])), 0.01) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          service: custody
+          phase: C2.2
+        annotations:
+          summary: "tss-node sign failure rate > 10% for 10m"
+
+  - name: custody.scanner
+    interval: 60s
+    rules:
+      # Scanner lag > 10 min behind chain tip is the SLO ceiling per §C9.
+      # Per-chain so we know which one to investigate.
+      - alert: CustodyScannerLag
+        expr: |
+          custody_scanner_lag_blocks * on(chain) group_left()
+            (custody_scanner_block_time_seconds_avg) > 600
+        for: 5m
+        labels:
+          severity: warning
+          service: custody
+          phase: C2.1
+        annotations:
+          summary: "Custody scanner for {{ $labels.chain }} > 10 min behind tip"
+          description: |
+            Deposits won't be detected until scanner catches up. Check
+            the RPC endpoint (NowNodes / TronGrid) and the job's
+            execution interval; consider Ops-CU-O (sharding) if this
+            recurs.
+
+  - name: custody.withdrawals
+    interval: 60s
+    rules:
+      # A withdrawal stuck in requested/approved/broadcast > 30m is
+      # almost certainly a workflow crash or a TSS / RPC outage. The
+      # plan says alert on > 30 min (Ops-CU-P trigger is 30 min P95).
+      - alert: CustodyWithdrawalStuck
+        expr: |
+          custody_withdrawal_oldest_pending_age_seconds > 1800
+        for: 1m
+        labels:
+          severity: warning
+          service: custody
+          phase: C2.2
+        annotations:
+          summary: "Oldest pending withdrawal is > 30 min old"
+          description: |
+            A withdrawal in status ∈ {requested, approved, broadcast}
+            has been pending > 30 min. Check temporal workflow logs
+            and the chain RPC.
+
+      # Reconciliation found a mismatch — could be a deposit we missed,
+      # an unaccounted withdrawal, or a chain reorg. Page on first
+      # occurrence; resolution is manual.
+      - alert: CustodyReconcileDiff
+        expr: |
+          increase(custody_reconcile_diff_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          service: custody
+          phase: C8.4
+        annotations:
+          summary: "Reconcile detected a ledger ↔ chain mismatch"
+          description: |
+            Run `\\sql SELECT * FROM custody_audit_events WHERE event_type='reconcile.diff_detected' ORDER BY created_at DESC LIMIT 5` in /sql to inspect.
+
+  - name: custody.vault
+    interval: 30s
+    rules:
+      # Vault sealed = the whole custody stack is broken. The auto-unseal
+      # systemd unit should handle host reboots; this alert fires when
+      # vault sealed without an active recovery path.
+      - alert: VaultSealedOutsideBoot
+        expr: |
+          vault_core_unsealed == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: custody
+          phase: C1.2
+        annotations:
+          summary: "Vault has been sealed for > 5 min"
+          description: |
+            kyc-vault-unseal.service may have failed.  Run
+            `systemctl status kyc-vault-unseal` and check the init-keys
+            file at ~/.config/kyc-custody/vault-init-2026-05-14.json.

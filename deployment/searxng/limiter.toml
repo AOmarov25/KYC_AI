@@ -1,0 +1,14 @@
+# SearXNG limiter config.
+#
+# This file is NOT read while server.limiter = false in settings.yml (our
+# default for internal use). Kept here for completeness so that enabling the
+# limiter is a one-line flip in settings.yml without also needing to author
+# this config from scratch.
+
+[botdetection.ip_limit]
+filter_link_local = false
+link_token = false
+
+[botdetection.ip_lists]
+block_ip = []
+pass_ip = []

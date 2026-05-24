@@ -1,0 +1,70 @@
+groups:
+  - name: phase11.api
+    interval: 30s
+    rules:
+      # Sustained 5xx error rate on the public /api/v1 surface.
+      # 10% for 5 minutes is the threshold: noisy enough to catch a
+      # degraded deployment, not so tight that a transient blip pages
+      # someone on-call.
+      - alert: ApiV1HighErrorRate
+        expr: |
+          (
+            sum(rate(kycai_api_v1_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(kycai_api_v1_requests_total[5m])), 0.01)
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: api-v1
+          phase: "11"
+        annotations:
+          summary: "/api/v1 5xx rate > 10% for 5m"
+          description: |
+            {{ $value | printf "%.1f%%" }} of /api/v1 requests are returning
+            5xx responses. Inspect the affected endpoints via the Phase 11
+            Grafana dashboard (uid: phase-11-api) and check Loki for
+            the offending stack traces. Cross-ref with the auth adapter
+            and rate-limit adapter in kycai.api.error_handlers — they
+            should surface 401/403/429 before a 5xx ever leaves the app.
+
+      # Surge in rate-limit hits — could be a runaway client, an
+      # exhausted quota window, or a legitimate traffic spike against
+      # a too-low tier. Threshold chosen so a well-tuned caller doesn't
+      # trip it but a "fire 100 requests in a second" pattern does.
+      - alert: ApiV1RateLimitSurge
+        expr: sum(rate(kycai_api_v1_rate_limit_hits_total[10m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: api-v1
+          phase: "11"
+        annotations:
+          summary: "/api/v1 rate-limit hit rate > 10/s for 5m"
+          description: |
+            {{ $value | printf "%.1f" }}/s /api/v1 requests are being
+            rate-limited. Break down by limit_type (rpm/rpd/tpd/burst)
+            and tier on the Phase 11 dashboard. If this is concentrated
+            on one tier, consider whether the limits in
+            kycai.config.plans.PLANS[<tier>].vault_api are still
+            appropriate for the traffic profile.
+
+      # 401 flood — sustained unauthenticated traffic. Either a caller
+      # lost its credentials, a key was revoked mid-deployment, or
+      # someone is probing. Distinct from the error-rate alert so we
+      # can react differently (credential rotation check vs incident).
+      - alert: ApiV1AuthFailureSurge
+        expr: |
+          sum(rate(kycai_api_v1_requests_total{status="401"}[10m])) > 5
+        for: 10m
+        labels:
+          severity: info
+          service: api-v1
+          phase: "11"
+        annotations:
+          summary: "/api/v1 401 rate > 5/s for 10m"
+          description: |
+            Unauthenticated /api/v1 traffic is elevated. Check whether a
+            recent API-key revoke affected a live integration, or whether
+            an external probe / scanner is hitting the endpoint. No
+            customer action required unless 403/404 rates rise alongside.

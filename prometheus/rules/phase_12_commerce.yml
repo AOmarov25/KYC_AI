@@ -1,0 +1,93 @@
+groups:
+  - name: phase12.commerce
+    interval: 30s
+    rules:
+      # Invoices stuck in pending for over 24 hours. Usually means the
+      # user abandoned checkout — normal. A sudden cluster of >10
+      # stuck invoices suggests webhook processing is wedged or the
+      # operator's wallet address in .env is out of sync with what the
+      # bot shows customers. Investigate before attrition compounds.
+      - alert: InvoicePaymentStuck
+        expr: |
+          sum(
+            increase(kycai_invoices_created_total[24h])
+            - on () group_left() increase(kycai_invoices_paid_total[24h])
+          ) > 10
+        for: 30m
+        labels:
+          severity: warning
+          service: billing
+          phase: "12"
+        annotations:
+          summary: ">10 invoices created but unpaid in last 24h"
+          description: |
+            Net (created - paid) is > 10 over the last 24 hours.
+            Check: (1) are webhook signatures valid — grep
+            'billing_webhook_rejected' in api-v1 logs. (2) is the USDT
+            wallet in .env the same one customers see in /subscribe.
+            (3) are customers actually sending to that wallet — check
+            the payment provider dashboard.
+
+      # Webhook processing failed (non-2xx) above 1% over 10 min.
+      # The Phase 11 billing layer routes webhook errors through
+      # kycai_billing_errors_total; we alert on the rate rather than
+      # absolute count because a valid webhook retry storm is normal.
+      - alert: PaymentWebhookFailures
+        expr: |
+          (
+            sum(rate(kycai_billing_errors_total{operation="usdt_webhook"}[10m]))
+            /
+            clamp_min(
+              sum(rate(kycai_billing_operations_total{operation="usdt_webhook"}[10m])),
+              0.001
+            )
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: critical
+          service: billing
+          phase: "12"
+        annotations:
+          summary: "USDT webhook 5xx / rejected rate > 1% for 10m"
+          description: |
+            >1% of incoming usdt_webhook calls are failing. The most
+            common causes: PAYMENTS_USDT_WEBHOOK_SECRET mismatch between
+            what the provider signs with and what .env holds, timestamp
+            skew (payments.webhook.verify_timestamp_window rejects
+            >300s), or WrongWallet when the provider thinks it's
+            paying a different address than we expect. Run
+              docker logs --tail 200 kyc-api-v1-1 | grep billing_webhook_rejected
+
+      # Tier upgrade failures — handle_invoice_paid raised
+      # TierUpgradeError. Webhook still commits the invoice as paid
+      # so this is an admin-reconciliation signal, not a customer-
+      # visible outage. Any non-zero rate over 15min is worth a look.
+      - alert: TierUpgradeFailures
+        expr: |
+          sum(rate(kycai_billing_errors_total{operation="usdt_webhook"}[15m])) > 0
+          and on() (
+            count_over_time(
+              kycai_billing_errors_total{
+                operation="usdt_webhook",
+                error_type=~"TierUpgradeError"
+              }[15m]
+            ) > 0
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: billing
+          phase: "12"
+        annotations:
+          summary: "TierUpgradeError fired on paid invoice — manual fix needed"
+          description: |
+            handle_invoice_paid raised TierUpgradeError after a webhook
+            HMAC-verified successfully. The invoice was marked paid but
+            the user.plan update didn't happen. Common causes: the
+            plan code in billing_plans doesn't map to a UserPlan enum
+            value (e.g. zeroclaw before the enum is extended), or the
+            user row was deleted between invoice creation and payment.
+
+            Remediate: inspect the tier_upgrade_failed log line, then
+              UPDATE users SET plan='pro' WHERE id='<user_id>';
+              INSERT INTO subscription_events (...) — manually.

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>KycAI — Cloud Integration{% if ok %} Connected{% else %} Error{% endif %}</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1b232c;
+      --fg: #e6edf3;
+      --muted: #8b949e;
+      --ok: #3fb950;
+      --bad: #f85149;
+      --accent: #4493f8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+      color: var(--fg);
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      max-width: 460px;
+      width: 100%;
+      background: var(--panel);
+      border-radius: 14px;
+      padding: 32px 28px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+      text-align: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+    .badge.ok  { background: rgba(63,185,80,0.16);  color: var(--ok); }
+    .badge.bad { background: rgba(248,81,73,0.16);  color: var(--bad); }
+    h1 { margin: 0 0 8px; font-size: 22px; font-weight: 600; }
+    p.lead { color: var(--muted); margin: 0 0 22px; }
+    .account {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--fg);
+      background: rgba(255,255,255,0.04);
+      padding: 8px 14px;
+      border-radius: 8px;
+      display: inline-block;
+      margin: 0 0 22px;
+      font-size: 13px;
+    }
+    .cta {
+      display: inline-block;
+      width: 100%;
+      padding: 12px 18px;
+      background: var(--accent);
+      color: #fff;
+      text-decoration: none;
+      border-radius: 10px;
+      font-weight: 600;
+      transition: filter 0.15s ease;
+    }
+    .cta:hover { filter: brightness(1.1); }
+    .fallback {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .fallback a { color: var(--accent); text-decoration: none; }
+    .err-msg {
+      font-size: 14px;
+      color: var(--fg);
+      background: rgba(248,81,73,0.06);
+      border: 1px solid rgba(248,81,73,0.2);
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin: 0 0 18px;
+      text-align: left;
+    }
+    code.status { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    {% if ok %}
+      <span class="badge ok">Connected</span>
+      <h1>{{ provider }} is linked to KycAI</h1>
+      <p class="lead">Return to Telegram to confirm and start using it.</p>
+      {% if account %}
+        <div class="account">{{ account }}</div>
+      {% endif %}
+      <a class="cta" href="{{ deep_link }}">Open Telegram</a>
+      <div class="fallback">
+        Button not working? <a href="{{ http_link }}">Open in browser</a>.
+      </div>
+    {% else %}
+      <span class="badge bad">Not connected</span>
+      <h1>Something went wrong</h1>
+      <p class="err-msg">{{ message }}</p>
+      <p class="fallback">
+        <code class="status">code: {{ status_label }}</code><br/>
+        Start over with <code>/connect</code> in Telegram.
+      </p>
+    {% endif %}
+  </main>
+</body>
+</html>

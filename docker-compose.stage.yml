@@ -1,0 +1,15 @@
+# Staging overrides — use with: docker compose -f docker-compose.yml -f docker-compose.stage.yml up -d
+
+services:
+  api-blue:
+    environment:
+      APP_ENV: staging
+      LOG_JSON: "true"
+  api-green:
+    environment:
+      APP_ENV: staging
+      LOG_JSON: "true"
+  telegram-bot:
+    environment:
+      APP_ENV: staging
+      TELEGRAM_METRICS_ENABLED: "true"

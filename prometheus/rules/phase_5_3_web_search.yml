@@ -1,0 +1,87 @@
+# Phase 5.3 web-search alerts.
+#
+# 1. SearXNGDown         — the search aggregator container is unreachable
+#                          for 5 minutes. Critical because /search and any
+#                          strong_yes query will drop to Brave → DDG → Tavily
+#                          fallbacks (higher latency, no engines aggregation).
+# 2. ToolErrorRateHigh   — >20 % of tool calls returning outcome="error"
+#                          for 5 minutes. Usually SearXNG, Jina, or the
+#                          wider search backend chain. Warning.
+# 3. AutoDetectionBroken — rate(kycai_search_missed_total[15m]) > 0.5/s
+#                          for 15 min — i.e. strong_yes queries where the
+#                          LLM refused to call web_search. Suggests the
+#                          system prompt or tool description drifted.
+# 4. QuotaAbusePattern   — >1/s tool calls landing on outcome="quota" for
+#                          10 min. Either real user abuse or a runaway
+#                          client script; operator should check per-user
+#                          counters in the Grafana panel.
+
+groups:
+  - name: phase_5_3_web_search
+    interval: 30s
+    rules:
+      - alert: SearXNGDown
+        expr: |
+          up{job="cadvisor",name="kyc-searxng"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "SearXNG container is unreachable"
+          description: |
+            kyc-searxng has been reporting up=0 to cAdvisor for 5 minutes.
+            /ask and /search will fall through to Brave → DDG → Tavily
+            and lose per-engine aggregation. Runbook:
+            docs/ops/runbooks/phase-5-3-searxng-down.md
+
+      - alert: ToolErrorRateHigh
+        expr: |
+          (
+            sum(rate(kycai_tool_requests_total{outcome="error"}[5m]))
+            /
+            clamp_min(sum(rate(kycai_tool_requests_total[5m])), 0.01)
+          ) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Tool error rate >20% for 5m"
+          description: |
+            More than 20% of web_search / web_fetch calls in the last 5m
+            returned outcome="error". Check:
+              - kyc-searxng logs (engine timeouts?)
+              - r.jina.ai reachability from kyc-telegram-bot-1
+              - kycai_search_provider_wins_total (is anything winning?)
+
+      - alert: AutoDetectionBroken
+        expr: |
+          rate(kycai_search_missed_total[15m]) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "strong_yes queries landing without web_search >0.5/s for 15m"
+          description: |
+            The heuristic classified queries as strong_yes (price / news /
+            role holder / year mismatch) but the LLM answered without
+            calling web_search. If this is sustained, the system prompt
+            or tool description has drifted. Runbook:
+            docs/ops/runbooks/phase-5-3-auto-detection-broken.md
+
+      - alert: QuotaAbusePattern
+        expr: |
+          rate(kycai_tool_requests_total{outcome="quota"}[5m]) > 1
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Tool quota rejections >1/s for 10m"
+          description: |
+            Users hitting daily tool quotas at a sustained rate. Either
+            legitimate organic load (raise tools_quota_*_daily in
+            Settings) or a runaway script. Check top users in the
+            Grafana tenancy panel.

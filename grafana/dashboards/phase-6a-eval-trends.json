@@ -1,0 +1,128 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Overall eval accuracy — 7 day trend",
+      "targets": [
+        {
+          "expr": "avg(kycai_eval_accuracy)",
+          "legendFormat": "overall accuracy",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"min": 0, "max": 1, "unit": "percentunit"}},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "bargauge",
+      "title": "Per-category accuracy (current)",
+      "targets": [
+        {
+          "expr": "kycai_eval_accuracy",
+          "legendFormat": "{{category}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"value": null, "color": "red"},
+              {"value": 0.7, "color": "yellow"},
+              {"value": 0.85, "color": "green"}
+            ]
+          }
+        }
+      },
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "stat",
+      "title": "Failed queries — cumulative by category",
+      "targets": [
+        {
+          "expr": "sum by (category) (kycai_eval_queries_failed_total)",
+          "legendFormat": "{{category}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"value": null, "color": "green"},
+              {"value": 5, "color": "yellow"},
+              {"value": 20, "color": "red"}
+            ]
+          }
+        }
+      },
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 8}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "stat",
+      "title": "Last eval run — seconds since",
+      "targets": [
+        {
+          "expr": "time() - kycai_eval_last_run_timestamp",
+          "legendFormat": "age",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"value": null, "color": "green"},
+              {"value": 90000, "color": "yellow"},
+              {"value": 130000, "color": "red"}
+            ]
+          }
+        }
+      },
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 8}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Failed queries rate (per category, 24h)",
+      "targets": [
+        {
+          "expr": "increase(kycai_eval_queries_failed_total[24h])",
+          "legendFormat": "{{category}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 8}
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["phase-6a", "eval", "quality"],
+  "templating": {"list": []},
+  "time": {"from": "now-7d", "to": "now"},
+  "timepicker": {},
+  "timezone": "",
+  "title": "Phase 6A — Eval Trends",
+  "uid": "phase-6a-eval-trends",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,0 +1,78 @@
+# LiteLLM tenancy alerts — Phase 5.1 Gate 3.
+#
+# Surfaces three conditions:
+#
+# 1. UserUsageSpike     — one user's token rate is >10× their 1h baseline for 3m.
+#                         Usually means a runaway loop in the user's client or abuse.
+# 2. TeamBudgetLow      — a team's remaining budget is below 10 % of maximum.
+# 3. HighFallbackRate   — >5 % of requests in the last 10 min landed on the
+#                         master key (api_key_alias="None"). Indicates that the
+#                         Gate-1 provisioning flow is failing for real users,
+#                         breaking per-user attribution.
+
+groups:
+  - name: litellm_tenancy
+    interval: 30s
+    rules:
+      - alert: UserUsageSpike
+        expr: |
+          (
+            sum by (user) (rate(litellm_total_tokens_metric_total{user!="",user!~"default_user_id"}[5m]))
+            > 10 *
+            avg_over_time(
+              sum by (user) (rate(litellm_total_tokens_metric_total{user!="",user!~"default_user_id"}[5m]))[1h:5m]
+            )
+          )
+          and
+          sum by (user) (rate(litellm_total_tokens_metric_total{user!="",user!~"default_user_id"}[5m])) > 10
+        for: 3m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "User {{ $labels.user }} token rate > 10× baseline for 3m"
+          description: |
+            {{ $labels.user }} is emitting tokens at > 10× their 1-hour rolling average.
+            Current rate: {{ $value | printf "%.1f" }} tok/s.
+            Check LiteLLM_SpendLogs for attribution, and litellm-proxy logs for the
+            user's recent requests. If abuse — consider revoking the virtual key
+            via POST /key/delete.
+
+      - alert: TeamBudgetLow
+        expr: |
+          litellm_remaining_team_budget_metric
+          / ignoring(team, team_alias) group_left
+          max by () (litellm_remaining_team_budget_metric + 1)  # guard for Inf in default team
+          < 0.1
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Team {{ $labels.team_alias }} has <10% budget remaining"
+          description: |
+            Raise the team budget via POST /team/update or add a second team
+            for the consumers currently saturating this one.
+
+      - alert: HighFallbackRate
+        expr: |
+          (
+            sum(rate(litellm_proxy_total_requests_metric_total{api_key_alias="None",user!="",user!~"default_user_id"}[10m]))
+            /
+            clamp_min(sum(rate(litellm_proxy_total_requests_metric_total{user!="",user!~"default_user_id"}[10m])), 0.01)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Master-key fallback rate > 5% for 10m"
+          description: |
+            More than 5% of user-attributed requests are landing on the master
+            key (Gate-1 provisioning or Gate-2 decryption failing).
+            Check:
+              - kyc-telegram-bot-1 logs for "provision_llm_key.failed"
+              - kyc-litellm-proxy-1 logs for /key/generate errors
+              - users.litellm_virtual_key_id NULL count:
+                SELECT COUNT(*) FROM users WHERE litellm_virtual_key_id IS NULL;
+              - Backfill: python3 scripts/dr/backfill_litellm_keys.py

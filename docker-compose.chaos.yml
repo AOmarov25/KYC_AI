@@ -1,0 +1,16 @@
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.11.0
+    command: ["-host", "0.0.0.0", "-config", "/config/toxiproxy.json"]
+    ports:
+      - "8474:8474"
+      - "8666:8666"  # postgres proxy
+      - "8667:8667"  # redis proxy
+    volumes:
+      - ./ci/chaos/toxiproxy.json:/config/toxiproxy.json:ro
+    networks:
+      - kus-internal
+
+networks:
+  kus-internal:
+    external: true

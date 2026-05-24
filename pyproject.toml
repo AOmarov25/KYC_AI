@@ -1,0 +1,94 @@
+[build-system]
+requires = ["setuptools>=72"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kycai"
+version = "0.1.0"
+description = "KycAI — multi-tenant Telegram AI assistant"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.12.5,<3",
+    "pydantic-settings>=2.3",
+    "sqlalchemy[asyncio]>=2.0,<3",
+    "asyncpg>=0.29",
+    "redis[hiredis]>=5.0",
+    "aiogram>=3.10,<4",
+    "aiohttp-socks>=0.9",
+    "openai>=1.40",
+    "structlog>=24.1",
+    "httpx[http2]>=0.27,<1",
+    "ddgs>=9.6.0",
+    "trafilatura>=2.0.0",
+    "pgvector>=0.3",
+    "litellm>=1.0",
+    "docker>=7.0",
+    "cryptography>=42.0",
+    "prometheus-client>=0.20",
+    "pqcrypto>=0.3.4",
+    "hvac>=2.3",
+    "alembic>=1.13",
+    "pypdf>=5.0",
+    "openpyxl>=3.1",
+    # Phase 6D — extended document extraction (Word, PowerPoint, RTF,
+    # ODF, EPUB, FB2, legacy xls). Each module is imported lazily
+    # inside its extractor so a failed install of one optional dep
+    # doesn't break the whole stack.
+    "python-docx>=1.1",
+    "python-pptx>=1.0",
+    "striprtf>=0.0.27",
+    "odfpy>=1.4",
+    "ebooklib>=0.18",
+    "fpdf2>=2.7",
+    "beautifulsoup4>=4.12",
+    "xlrd>=2.0",
+    "extract-msg>=0.50",
+    "pyyaml>=6.0",
+    "tiktoken>=0.8",
+    "apscheduler>=3.10,<4",
+    "psycopg[binary]>=3.1",
+    "transliterate>=1.10",
+    "qrcode[pil]>=7.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<9",
+    "pytest-asyncio>=0.23,<1",
+    "httpx>=0.27",
+    "ruff>=0.5",
+    "coverage[toml]>=7.5",
+]
+
+[project.scripts]
+kycai-telegram = "kycai.telegram.bot:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = [
+    "integration: requires live stack (kyc-litellm-proxy, vLLM, Alex2 ssh). Skipped by default; enable via RUN_INTEGRATION=1 or `pytest -m integration`.",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["B008", "RUF001", "E501", "I001", "SIM105", "UP017", "UP037", "UP043", "RUF022"]  # RUF001: legitimate Cyrillic in user-facing strings
+
+[tool.coverage.run]
+source = ["kycai"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

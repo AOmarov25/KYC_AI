@@ -1,0 +1,246 @@
+# ============================================================================
+# KycAI · Alex2 (server2)  v2 - llama.cpp ROCm вместо vLLM ROCm
+# ============================================================================
+# Hardware: Intel i9-14900KS, 61 GiB RAM, Radeon RX 7900 XTX 24 GB (gfx1100)
+#
+# Почему llama.cpp а не vLLM:
+#   - vLLM ROCm официально поддерживает только MI300X/MI325X/MI355X (не RDNA3)
+#   - llama.cpp на gfx1100 проверенно стабилен (ROCm 7.2)
+#   - llama-server даёт OpenAI-compatible API + parallel slots + tool calling
+#   - AWQ на 7900 XTX нестабилен, GGUF Q4_K_M работает идеально
+#
+# Модель: Youssofal/Qwen3.6-35B-A3B-Abliterated-Heretic-GGUF (Q4_K_M, ~20 GB)
+#   - Heretic — новый метод abliterate от weight level (лучше чем базовый)
+#   - Q4_K_M — баланс качество/размер, проверенно на 7900 XTX
+# ============================================================================
+
+networks:
+  kycai-alex2:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.0.0/16
+
+services:
+
+  # ==========================================================================
+  # LIGHT (Phase 7B Option A) — huihui Qwen3.5-9B abliterated GGUF Q5_K_M
+  #   on llama.cpp ROCm. Replaces decom'd kyc-llamacpp-chat. Port 8080.
+  # ==========================================================================
+  llamacpp-light:
+    image: kycai/llamacpp-rocm:latest
+    container_name: kyc-llamacpp-light
+    restart: unless-stopped
+    ports:
+      - "10.200.0.2:8080:8080"               # private link to Alex1 LiteLLM
+      - "127.0.0.1:8080:8080"                # local debugging
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: "11.0.0"
+      HSA_ENABLE_SDMA: "0"
+      HIP_VISIBLE_DEVICES: "0"
+      ROCR_VISIBLE_DEVICES: "0"
+    volumes:
+      - /data/kyc/models/light:/models:ro
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    group_add:
+      - video
+      - render
+    ipc: host
+    shm_size: "8gb"
+    networks:
+      - kycai-alex2
+    command:
+      - /workspace/llama.cpp/build/bin/llama-server
+      - --model
+      - /models/Huihui-Qwen3.5-9B-abliterated.Q5_K_M.gguf
+      - --alias
+      - light
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      # Qwen3 non-thinking general defaults (model card)
+      - --temp
+      - "0.7"
+      - --top-p
+      - "0.8"
+      - --top-k
+      - "20"
+      - --repeat-penalty
+      - "1.0"
+      - --presence-penalty
+      - "1.5"
+      # Full GPU offload (9B Q5_K_M ~7 GB, fits 24 GB easily)
+      - --n-gpu-layers
+      - "999"
+      - --ctx-size
+      - "32768"
+      - --parallel
+      - "8"
+      - --flash-attn
+      - "on"
+      - --jinja
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      - --threads
+      - "12"
+      - --threads-http
+      - "4"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 20
+      start_period: 180s
+
+  # ==========================================================================
+  # EMBEDDING (Phase 7B Option A) — Qwen3-Embedding-0.6B Q8_0 GGUF on
+  #   llama.cpp ROCm in --embedding mode. Port 8084.
+  # ==========================================================================
+  llamacpp-embedding:
+    image: kycai/llamacpp-rocm:latest
+    container_name: kyc-llamacpp-embedding
+    restart: unless-stopped
+    ports:
+      - "10.200.0.2:8084:8084"
+      - "127.0.0.1:8084:8084"
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: "11.0.0"
+      HSA_ENABLE_SDMA: "0"
+      HIP_VISIBLE_DEVICES: "0"
+      ROCR_VISIBLE_DEVICES: "0"
+    volumes:
+      - /data/kyc/models/embedding:/models:ro
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    group_add:
+      - video
+      - render
+    ipc: host
+    shm_size: "4gb"
+    networks:
+      - kycai-alex2
+    command:
+      - /workspace/llama.cpp/build/bin/llama-server
+      - --model
+      - /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+      - --alias
+      - embedding
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8084"
+      - --embeddings
+      - --pooling
+      - mean
+      - --n-gpu-layers
+      - "999"
+      - --ctx-size
+      - "8192"
+      - --parallel
+      - "4"
+      - --threads
+      - "8"
+      - --threads-http
+      - "2"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8084/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # ==========================================================================
+  # CRAWL4AI · Playwright-based web crawler (Phase 7A commit 1)
+  # ==========================================================================
+  # Replaces r.jina.ai as the Tier-2 fallback in the fetch cascade. Runs
+  # headless Chromium via Playwright for JS-heavy sites that Trafilatura
+  # cannot parse. Exposes an OpenAI-compatible /crawl endpoint on :11235
+  # plus a /health endpoint. Self-hosted, Apache-2.0.
+  # ==========================================================================
+  crawl4ai:
+    image: unclecode/crawl4ai:0.8.5
+    container_name: kyc-crawl4ai
+    restart: unless-stopped
+    ports:
+      - "10.200.0.2:11235:11235"            # private link for Alex1 clients
+      - "127.0.0.1:11235:11235"             # local testing
+    environment:
+      # Phase 7A uses crawl4ai in pure-crawler mode (no LLM extraction);
+      # no provider keys required — we post-process output via ReaderLM-v2.
+      CRAWL4AI_API_TOKEN: ""                # optional; empty = unauthenticated
+      MAX_CONCURRENT_TASKS: "4"             # rate-limit parallel crawls
+    volumes:
+      - /dev/shm:/dev/shm                   # Chromium shared memory (perf)
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 1G
+    networks:
+      - kycai-alex2
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:11235/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ==========================================================================
+  # ROUTER-SERVICE (Phase 7C) — bge-m3-zeroshot-v2.0 FastAPI wrapper. Runs
+  #   CPU-only (no ROCm in Python torch stack). Classifies queries into
+  #   chat / reasoning / code; consumed by Alex1 LiteLLM AutoRouterHook.
+  #   Port 8085, private-link exposed.
+  # ==========================================================================
+  router-service:
+    build:
+      context: ./router-service
+      dockerfile: Dockerfile
+    image: kycai/router-service:latest
+    container_name: kyc-router-service
+    restart: unless-stopped
+    ports:
+      - "10.200.0.2:8085:8085"              # private link to Alex1
+      - "127.0.0.1:8085:8085"               # local debug
+    environment:
+      HF_HOME: /models/hf-cache
+      # Disable xet — hf-xet CAS server had TLS handshake EOFs from this
+      # host; fall back to standard HF hub transfers which work reliably.
+      HF_HUB_DISABLE_XET: "1"
+      # No GPU → torch runs on CPU, classifier latency ~100-300 ms
+      OMP_NUM_THREADS: "4"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - /data/kyc/hf-cache:/models/hf-cache
+    # Single worker: model weights are ~2 GiB resident per worker; a second
+    # worker doubled memory without meaningful throughput gain (service is
+    # low-QPS — one call per LiteLLM completion). Override Dockerfile CMD.
+    command: ["uvicorn", "router_service:app", "--host", "0.0.0.0", "--port", "8085", "--workers", "1"]
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 2G
+    networks:
+      - kycai-alex2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8085/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s                    # model weights already cached after first run

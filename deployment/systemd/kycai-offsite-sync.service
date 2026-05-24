@@ -1,0 +1,14 @@
+[Unit]
+Description=KycAI backup offsite sync to Alex2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=alex1
+Group=alex1
+WorkingDirectory=/opt/kyc
+ExecStart=/opt/kyc/scripts/dr/offsite_sync.sh
+StandardOutput=journal
+StandardError=journal
+SuccessExitStatus=0

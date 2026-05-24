@@ -1,0 +1,26 @@
+name: dr-resilience
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  dr-script-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: |
+          bash -n scripts/dr/common.sh
+          bash -n scripts/dr/backup_all.sh
+          bash -n scripts/dr/restore_all.sh
+          bash -n scripts/dr/drill_staging.sh
+
+      - name: DR scripts dry-run
+        run: |
+          DRY_RUN=1 BACKUP_DIR=./backups scripts/dr/backup_all.sh
+          DRY_RUN=1 PG_BACKUP=/tmp/pg.sql.gz REDIS_BACKUP=/tmp/redis.rdb VAULT_BACKUP=/tmp/vault.tar.gz scripts/dr/restore_all.sh
+          DRY_RUN=1 READY_URL=http://localhost/health/ready scripts/dr/drill_staging.sh

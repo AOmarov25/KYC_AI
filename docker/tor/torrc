@@ -1,0 +1,33 @@
+# kyc-tor (Phase 27 C6) — runs on Alex2; SOCKS5 :9050 exposed on
+# Tailscale 10.200.0.2. Direct egress here, ISP DPI'ed obfs4 so we
+# use Snowflake which is much harder to fingerprint (WebRTC over
+# domain-fronted broker).
+
+DataDirectory /var/lib/tor
+
+SOCKSPort 0.0.0.0:9050 IsolateDestAddr IsolateDestPort
+ControlPort 0.0.0.0:9051
+CookieAuthentication 1
+CookieAuthFileGroupReadable 1
+
+ClientTransportPlugin snowflake exec /usr/bin/snowflake-client \
+    -url https://snowflake-broker.torproject.net.global.prod.fastly.net/ \
+    -front foursquare.com \
+    -ice stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478
+
+UseBridges 1
+
+# Snowflake — domain-fronted, no fixed bridge IP. Placeholder
+# 192.0.2.3:80 is a documentation IP (RFC-5737). The fingerprint
+# is what Tor Browser ships with for snowflake.
+Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72
+
+Log notice stdout
+Log [pt]info notice stdout
+
+LearnCircuitBuildTimeout 1
+CircuitBuildTimeout 30
+NewCircuitPeriod 30
+MaxCircuitDirtiness 600
+NumEntryGuards 3
+KeepalivePeriod 60

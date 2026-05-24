@@ -1,0 +1,10 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+httpx[socks]>=0.27
+pydantic>=2.7
+structlog>=24.1
+requests[socks]>=2.32
+beautifulsoup4>=4.12
+python-dotenv>=1.0
+stem>=1.8
+openai>=1.0

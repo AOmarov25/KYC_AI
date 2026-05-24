@@ -1,0 +1,93 @@
+groups:
+  - name: phase8b.vault_rag
+    interval: 30s
+    rules:
+      # Indexing health — if >5% of attempts are failing, embedder is
+      # probably unreachable or the model rotated to a non-1024 dim.
+      - alert: VaultIndexFailureRateHigh
+        expr: |
+          (
+            sum(rate(kycai_vault_rag_index_fail_total[5m]))
+            /
+            clamp_min(
+              sum(rate(kycai_vault_rag_index_latency_seconds_count[5m])),
+              0.001
+            )
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: vault
+          phase: 8B
+        annotations:
+          summary: "Vault RAG indexing failure rate > 5%"
+          description: |
+            {{ $value | printf "%.1f%%" }} of recent note-index operations
+            have failed. Inspect the kus-embed endpoint (10.200.0.2:8084)
+            and kycai_vault_rag_index_fail_total error_type labels.
+
+      # Budget enforcement — search P95 must stay under 2s per the ТЗ.
+      - alert: VaultSearchSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(kycai_vault_search_latency_seconds_bucket[5m]))
+          ) > 2.0
+        for: 10m
+        labels:
+          severity: warning
+          service: vault
+          phase: 8B
+        annotations:
+          summary: "Vault hybrid-search P95 latency > 2s"
+          description: |
+            Hybrid search P95 is {{ $value | printf "%.2f" }}s (budget 2.0s).
+            Sustained slowness usually means the embedder is backed up or
+            the HNSW index is out of shape. Check
+            kycai_vault_search_latency_seconds bucket distribution first.
+
+      # Cold-start safety — if indexing fires but no chunks land for 30min,
+      # we're probably embedding but the DB insert side is broken (trigger
+      # error, FK broken, etc).
+      - alert: VaultIndexingZeroChunksWhileActive
+        expr: |
+          (
+            sum(rate(kycai_vault_rag_index_latency_seconds_count[15m])) > 0
+          ) and (
+            sum(rate(kycai_vault_rag_chunks_indexed_total[15m])) == 0
+          )
+        for: 15m
+        labels:
+          severity: critical
+          service: vault
+          phase: 8B
+        annotations:
+          summary: "Vault indexing runs but 0 chunks landed in 15m"
+          description: |
+            Indexer is being invoked but kycai_vault_rag_chunks_indexed_total
+            is flat. Likely DB-side: trigger update_note_chunks_tsv() failing,
+            FK violation, or the wrong table schema. Check postgres logs.
+
+      # Lexical-only degradation — if has_semantic="false" dominates the
+      # search traffic, the embedder is reachable from the hybrid_search
+      # fallback path. Pages on prolonged degradation, not single blips.
+      - alert: VaultSearchLexicalOnlyDegraded
+        expr: |
+          (
+            sum(rate(kycai_vault_search_latency_seconds_count{has_semantic="false"}[5m]))
+            /
+            clamp_min(
+              sum(rate(kycai_vault_search_latency_seconds_count[5m])),
+              0.001
+            )
+          ) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+          service: vault
+          phase: 8B
+        annotations:
+          summary: "Vault searches falling back to lexical-only"
+          description: |
+            {{ $value | printf "%.1f%%" }} of searches in the last 5m ran
+            without a semantic stage. Embedding service likely slow or
+            flaky; see kus-embed / 10.200.0.2:8084.

@@ -1,0 +1,87 @@
+groups:
+  - name: phase11_5.api_v1_health
+    interval: 30s
+    rules:
+      # Blackbox probe of the /api/v1/health endpoint inside the
+      # Docker network. Fires if the app isn't responding 200 for 2
+      # minutes. Distinct from the Phase 11 alerts in phase_11_api.yml
+      # which watch kycai_api_v1_* counters — those require traffic
+      # to be flowing; this fires even with zero customer traffic.
+      - alert: ApiV1HealthProbeFailing
+        expr: probe_success{job="blackbox-services",instance="http://api-v1:8000/api/v1/health"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: api-v1
+          phase: "11.5"
+        annotations:
+          summary: "api-v1 /api/v1/health probe failing"
+          description: |
+            Blackbox probe to http://api-v1:8000/api/v1/health has been
+            failing for 2 minutes. The service is unreachable from inside
+            the kus-internal network.
+
+            Triage order (see runbook docs/dr/runbooks/api-v1-deployment.md):
+              1. docker inspect kyc-api-v1-1 --format '{{ "{{.State.Health.Status}}" }}'
+              2. docker logs --tail 100 kyc-api-v1-1
+              3. Check tiktoken hang via DNS override (section 3.1).
+
+            External users reaching api.kycai.net are seeing 502 via
+            Cloudflare Tunnel while this alert is active.
+
+      # Same-host health-ready probe (the same endpoint the Docker
+      # healthcheck uses). Firing alongside the v1 probe confirms the
+      # issue is at the app level, not the routing.
+      - alert: ApiV1HealthReadyFailing
+        expr: probe_success{job="blackbox-services",instance="http://api-v1:8000/health/ready"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: api-v1
+          phase: "11.5"
+        annotations:
+          summary: "api-v1 /health/ready probe failing"
+          description: |
+            The readiness endpoint is down. If /api/v1/health also fails,
+            the container is genuinely unhealthy. If only /health/ready
+            fails but /api/v1/health works, a downstream (vault, LLM
+            client) is unreachable — the readiness check probes those.
+
+      # ──────────────────────────────────────────────────────────────
+      # REMOVED 2026-04-23 (Phase 11.6): ApiV1ContainerMissing
+      #
+      # Original selector: absent(container_last_seen{name="kyc-api-v1-1"})
+      #
+      # This rule fired spuriously and continuously on Alex1. Reason:
+      # cAdvisor on this host is configured to track systemd cgroups
+      # rather than Docker containers — the `name` label (which
+      # normally carries the container name for docker-sourced metrics)
+      # simply does not exist on any `container_*` series on this host.
+      # Confirmed with:
+      #   count(container_last_seen) → 55
+      #   count(container_last_seen{name!=""}) → 0
+      # Every series had only {__name__, id, instance, job} labels, and
+      # the `id` values were `/init.scope`, `/system.slice/cloudflared.service`
+      # etc. — never docker container IDs. `absent()` therefore evaluated
+      # to true forever.
+      #
+      # The operational concern — "api-v1 is down, the public surface
+      # is dark" — is already covered by ApiV1HealthProbeFailing above,
+      # which uses probe_success against a real HTTP probe. If the
+      # container is missing or stopped, the probe fails the same way,
+      # and that rule fires with the same severity and runbook pointer.
+      #
+      # No drop-in replacement added here to avoid alert duplication.
+      #
+      # TODO(phase-11.6-or-later): ApiV1RestartLoop and ApiV1HighMemory
+      # below (also removed in this commit) depend on the same missing
+      # `name` label and are silently non-firing. Restore them via a
+      # data source that actually has container-name labels on Alex1
+      # (options: reconfigure cadvisor with --docker_only, emit
+      # container metrics via textfile collector from `docker stats`,
+      # or scrape the docker exporter). Until then, crash-loop detection
+      # is handled implicitly — a container in crash loop won't pass
+      # the blackbox probe for long, so ApiV1HealthProbeFailing fires.
+      # Memory pressure detection is currently unobservable on this host;
+      # re-introduce when the data source issue above is fixed.
+      # ──────────────────────────────────────────────────────────────

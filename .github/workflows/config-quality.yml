@@ -1,0 +1,56 @@
+name: config-quality
+
+on:
+  pull_request:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  validate-configs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install python linters
+        run: pip install yamllint pyyaml
+      - name: Install conftest CLI
+        run: |
+          CONFTEST_VERSION=0.57.0
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" -o conftest.tar.gz
+          tar -xzf conftest.tar.gz conftest
+          chmod +x conftest
+          sudo mv conftest /usr/local/bin/conftest
+      - name: yamllint (syntax-focused, legacy style tolerated)
+        run: |
+          yamllint -d '{extends: default, rules: {document-start: disable, line-length: disable, truthy: disable, brackets: disable, empty-lines: disable, new-line-at-end-of-file: disable}}' \
+            docker-compose*.yml \
+            litellm-config.yaml \
+            prometheus/**/*.yml \
+            alertmanager/*.yml \
+            traefik/**/*.yml \
+            .github/workflows/*.yml
+      - name: OPA policies (all compose + app configs)
+        run: |
+          conftest test \
+            docker-compose.yml \
+            docker-compose.prod.yml \
+            docker-compose.stage.yml \
+            docker-compose.chaos.yml \
+            litellm-config.yaml \
+            prometheus/prometheus.yml \
+            prometheus/rules/slo-alerts.yml \
+            alertmanager/alertmanager.yml \
+            traefik/dynamic/config.yml \
+            --policy ci/policies
+      - name: strict production compose security checks
+        run: python ci/check_compose_security.py
+      - name: traefik security regression checks
+        run: python ci/check_traefik_security.py
+      - name: requirements sync checks
+        run: python ci/validate_requirements_sync.py
+      - name: custom tag pinning check
+        run: python ci/validate_image_tags.py docker-compose.prod.yml
+      - name: config contract check (no implicit defaults for critical vars)
+        run: python ci/validate_config_contract.py ci/config_contract.json

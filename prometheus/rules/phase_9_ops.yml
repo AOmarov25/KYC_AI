@@ -1,0 +1,298 @@
+groups:
+  - name: phase9.backup_ops
+    interval: 60s
+    rules:
+      # Hourly pg_dump should succeed within 5400 s (90 min). Tightened in
+      # the 2026-04-22 hotfix from 7200 s because the promised RPO is 1 h
+      # and the old threshold meant the first page could land 2 h 15 min
+      # after the last successful dump — too lax. Consumes the gauge
+      # published by kycai.jobs.backup.run_postgres_backup on every
+      # success.
+      - alert: BackupFailed
+        expr: |
+          (time() - kycai_backup_last_success_timestamp{type="postgres"}) > 5400
+        for: 5m
+        labels:
+          severity: critical
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Postgres backup has not succeeded in > 90 minutes"
+          description: |
+            Type={{ $labels.type }}. Last successful backup was
+            {{ $value | printf "%.0f" }} s ago. The hourly backup job is
+            either failing or the scheduler is wedged. Check
+            `docker logs kyc-telegram-bot-1 | grep backup_postgres` and
+            `ls /opt/kyc/logs/backups/postgres/hourly/`.
+
+      # Any failed run in the last 10 min pages immediately. Distinct from
+      # BackupFailed above, which fires on prolonged absence of success —
+      # this fires on the subprocess returning non-zero, so an ongoing
+      # crashloop surfaces long before the stale-success threshold trips.
+      # Added after the 2026-04-22 hotfix: 7 consecutive rc=127 failures
+      # sat in WARNING logs with no paging until a human noticed.
+      - alert: BackupJobFailedImmediate
+        expr: |
+          increase(kycai_backup_runs_total{status="error"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Backup job {{ $labels.type }} returned non-zero in last 10 min"
+          description: |
+            The backup subprocess exited with a non-zero code within the
+            last 10 minutes. This fires on a single failure, so a repeat
+            offender won't be masked by the stale-timestamp logic. Check
+            `docker logs kyc-telegram-bot-1 | grep backup_failed` for
+            the rc and stderr of the failing runs.
+
+      # Absent-metric variant: kycai_backup_last_success_timestamp is
+      # only emitted the first time a backup of that type succeeds. If
+      # the job has never succeeded (e.g. a fresh deploy where the script
+      # is broken on day 1), BackupFailed cannot fire because the
+      # (time() - <missing>) expression returns no samples. Absent() by
+      # label is awkward, so filter one label at a time.
+      - alert: BackupTypeNeverSucceededPostgres
+        expr: |
+          absent(kycai_backup_last_success_timestamp{type="postgres"})
+        for: 2h
+        labels:
+          severity: critical
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Postgres backup has never recorded a success"
+          description: |
+            The Prometheus series
+            kycai_backup_last_success_timestamp{type="postgres"} has
+            been absent for 2h+. Either the scheduler never registered
+            the job, or the very first run failed — BackupFailed stays
+            silent in that case because it has no baseline to measure
+            against. Confirm the job is registered via
+            `SELECT id FROM apscheduler_jobs WHERE id = 'backup_postgres_hourly'`.
+
+      - alert: BackupTypeNeverSucceededVault
+        expr: |
+          absent(kycai_backup_last_success_timestamp{type="vault"})
+        for: 25h
+        labels:
+          severity: warning
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Vault backup has never recorded a success"
+          description: |
+            Same logic as BackupTypeNeverSucceededPostgres but for the
+            daily vault tarball (25h window = one full cron cycle plus
+            a 1h grace).
+
+      # Vault tarball is daily — alert on 2x expected interval (~48h).
+      - alert: VaultBackupFailed
+        expr: |
+          (time() - kycai_backup_last_success_timestamp{type="vault"}) > 172800
+        for: 30m
+        labels:
+          severity: warning
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Vault tarball backup has not succeeded in > 48 hours"
+          description: |
+            Last vault tarball success {{ $value | printf "%.0f" }} s ago.
+            Investigate scheduler + `scripts/dr/backup_vault.sh` exit code.
+
+      # Monthly restore drill must run and pass within 35 days of the last
+      # success. Fails on either (a) no run recorded for >35d or (b) the
+      # latest verify run returned failure.
+      - alert: BackupVerifyFailed
+        expr: |
+          kycai_backup_verify_success == 0
+          and
+          (time() - kycai_backup_verify_last_run_timestamp) < (86400 * 35)
+        for: 5m
+        labels:
+          severity: critical
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Backup restore-verification drill failed"
+          description: |
+            Last monthly `backup_verify.sh` drill returned a failing exit
+            code. See `docker logs kyc-telegram-bot-1 | grep backup_verify`
+            for the script stderr. Do NOT assume backups are restorable
+            until this clears.
+
+      - alert: BackupVerifyStale
+        # The `> 0` guard suppresses the cold-start false positive where the
+        # gauge reads 0 before the very first drill has fired. Once the
+        # monthly job runs for the first time the gauge moves off 0 and the
+        # stale-drill window becomes meaningful.
+        expr: |
+          kycai_backup_verify_last_run_timestamp > 0
+          and
+          (time() - kycai_backup_verify_last_run_timestamp) > (86400 * 35)
+        for: 10m
+        labels:
+          severity: warning
+          service: backup
+          phase: 9B
+        annotations:
+          summary: "Backup restore-verification has not run in > 35 days"
+          description: |
+            The monthly drill scheduler job has not recorded a run in over
+            35 days. The job may have been unscheduled or the scheduler
+            may be wedged. Confirm via the apscheduler_jobs table.
+
+  - name: phase9.job_ops
+    interval: 60s
+    rules:
+      # Retention cleanup runs daily at 03:00 UTC. Freshness-gauge
+      # based rather than increase()-based — see
+      # logs/phase-9B-r2-retention-diagnosis.md: increase([48h]) on a
+      # daily-cadence counter produces a first-run false positive under
+      # Prometheus extrapolation. The gauge is set by
+      # run_retention_cleanup() at the end of every successful run and
+      # survives counter resets on bot restart.
+      #
+      # The `> 0` guard matters: prometheus_client defaults a Gauge to
+      # 0.0 at registration time. Without the guard `time() - 0` is
+      # always ≫ 48h, which would fire this alert the moment the bot
+      # starts up and before the first retention tick. `> 0` means we
+      # only evaluate staleness once the job has succeeded at least
+      # once; the "never succeeded" case is handled by
+      # RetentionJobNeverSucceeded below.
+      - alert: RetentionJobStalled
+        expr: |
+          kycai_vault_retention_cleanup_last_success_timestamp > 0
+            and
+          time() - kycai_vault_retention_cleanup_last_success_timestamp
+            > 48 * 3600
+        for: 1h
+        labels:
+          severity: warning
+          service: jobs
+          phase: 9A
+        annotations:
+          summary: "Retention cleanup last success > 48 hours ago"
+          description: |
+            The daily soft-delete purge job has not reported a
+            successful run in the last 48h. Soft-deleted notes may pile
+            up past their retention SLA.
+
+      # Counterpart to the Stalled rule: catch the "freshly-deployed,
+      # never ran" case where the freshness gauge is 0 (default) or
+      # entirely absent. `for: 36h` gives one full daily tick of slack
+      # so a normal deploy doesn't page — if the job genuinely hasn't
+      # fired by then, something is wrong with the scheduler.
+      - alert: RetentionJobNeverSucceeded
+        expr: |
+          (absent(kycai_vault_retention_cleanup_last_success_timestamp) == 1)
+          or
+          (kycai_vault_retention_cleanup_last_success_timestamp == 0)
+        for: 36h
+        labels:
+          severity: warning
+          service: jobs
+          phase: 9A
+        annotations:
+          summary: "Retention cleanup has never reported success in > 36h"
+          description: |
+            The retention job has never emitted a success timestamp
+            since the last bot restart (gauge == 0 or absent). One
+            daily tick (< 24h) is normal; > 36h suggests the job didn't
+            fire at all.
+
+      # Orphan files on disk without matching DB row — flag when > 100.
+      - alert: OrphanFilesHigh
+        expr: |
+          sum(kycai_vault_orphan_files_detected_total) > 100
+        for: 30m
+        labels:
+          severity: warning
+          service: vault
+          phase: 9A
+        annotations:
+          summary: "Vault orphan-file count > 100"
+          description: |
+            {{ $value | printf "%.0f" }} files exist on disk without a
+            matching user_notes row. Inspect via
+            `docker exec kyc-telegram-bot-1 python -m kycai.jobs.orphan_detection`.
+
+      # RAG indexer backlog — if notes keep pending beyond one repair cycle
+      # (every 6h), the embedding endpoint is probably unhealthy.
+      - alert: RAGIndexBacklogGrowing
+        expr: kycai_vault_index_backlog_size > 20
+        for: 12h
+        labels:
+          severity: warning
+          service: vault
+          phase: 9C
+        annotations:
+          summary: "RAG indexer backlog persistently > 20 notes"
+          description: |
+            {{ $value | printf "%.0f" }} notes have NULL-embedding chunks
+            and have not been repaired by the 6-hourly repair job for 12h.
+            Check kus-embed (10.200.0.2:8084) reachability.
+
+  - name: phase9.business
+    interval: 60s
+    rules:
+      # Spike detection on user growth — > 50 new users in 1h is not
+      # impossible but is unusual enough to warrant a human look (often
+      # a spam signup script or a ref-code leak).
+      - alert: UserGrowthAnomaly
+        expr: |
+          abs(delta(kycai_users_new_24h_total[1h])) > 50
+        for: 5m
+        labels:
+          severity: warning
+          service: business
+          phase: 9C
+        annotations:
+          summary: "Sudden change in 24h new-user count"
+          description: |
+            24h new-user counter shifted by {{ $value | printf "%.0f" }}
+            in the last hour. Verify organic vs abuse via
+            `SELECT created_at, count(*) FROM users
+              WHERE created_at > NOW() - INTERVAL '2 hours'
+              GROUP BY 1 ORDER BY 1;` on postgres.
+
+      # The exporter itself must be scraping — stale data defeats the point.
+      - alert: MetricsExporterStale
+        expr: |
+          (time() - kycai_exporter_last_success_timestamp) > 600
+        for: 5m
+        labels:
+          severity: warning
+          service: metrics-exporter
+          phase: 9C
+        annotations:
+          summary: "Business metrics exporter has not scraped in > 10 min"
+          description: |
+            Last exporter scrape-cycle success was
+            {{ $value | printf "%.0f" }} s ago. Usual cadence is 60s.
+            Inspect `docker logs kyc-metrics-exporter` for DB errors.
+
+  - name: phase9.infrastructure
+    interval: 60s
+    rules:
+      # Alex2 /data partition is the offsite backup destination. Alert well
+      # before it fills so we have time to rotate retention or free space.
+      - alert: Alex2DiskFilling
+        expr: |
+          node_filesystem_avail_bytes{mountpoint="/data"} /
+          node_filesystem_size_bytes{mountpoint="/data"} < 0.2
+        for: 15m
+        labels:
+          severity: warning
+          service: infrastructure
+          phase: 9C
+        annotations:
+          summary: "Alex2 /data free space < 20%"
+          description: |
+            {{ $value | printf "%.1f%%" }} free on /data. Backup offsite
+            target will start refusing writes soon. Prune
+            `/data/kyc/backups/kycai/postgres/weekly/` older than 56d
+            or extend the disk.

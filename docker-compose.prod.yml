@@ -1,0 +1,159 @@
+# Production overrides — use with: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+x-deploy-api: &deploy-api
+  resources:
+    limits:
+      memory: 1G
+
+x-deploy-lite: &deploy-lite
+  resources:
+    limits:
+      memory: 512M
+
+x-deploy-db: &deploy-db
+  resources:
+    limits:
+      memory: 1G
+
+x-security: &default-security
+  privileged: false
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+    - seccomp=runtime/default
+    - apparmor=docker-default
+  cap_drop: ["ALL"]
+  tmpfs: ["/tmp"]
+
+services:
+  traefik:
+    <<: *default-security
+    command:
+      - "--api.dashboard=true"
+      - "--api.insecure=false"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--entrypoints.web.address=:80"
+      - "--metrics.prometheus=true"
+      - "--metrics.prometheus.addEntryPointsLabels=true"
+      - "--metrics.prometheus.addServicesLabels=true"
+    ports: ["80:80"]
+    logging: *default-logging
+
+  api-blue:
+    <<: *default-security
+    user: "65532:65532"
+    environment:
+      APP_ENV: production
+      LOG_JSON: "true"
+      TELEGRAM_MODE: "webhook"
+    logging: *default-logging
+    deploy: *deploy-api
+
+  api-green:
+    <<: *default-security
+    user: "65532:65532"
+    environment:
+      APP_ENV: production
+      LOG_JSON: "true"
+      TELEGRAM_MODE: "webhook"
+    logging: *default-logging
+    deploy: *deploy-api
+
+  litellm-proxy:
+    <<: *default-security
+    user: "65532:65532"
+    ports: []
+    expose: ["4000"]
+    logging: *default-logging
+    deploy: *deploy-lite
+
+  vllm-8b:
+    <<: *default-security
+    ports: []
+    expose: ["8001"]
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 16G
+
+  vllm-24b:
+    <<: *default-security
+    ports: []
+    expose: ["8002"]
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 24G
+
+  postgres:
+    <<: *default-security
+    read_only: false
+    ports: []
+    expose: ["5432"]
+    logging: *default-logging
+    deploy: *deploy-db
+
+  redis:
+    <<: *default-security
+    read_only: false
+    ports: []
+    expose: ["6379"]
+    logging: *default-logging
+    deploy: *deploy-db
+
+  vault:
+    <<: *default-security
+    read_only: false
+    command: server -config=/vault/config/prod.hcl
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ""
+      VAULT_DEV_LISTEN_ADDRESS: ""
+    volumes:
+      - vault_data:/vault/file
+      - ./vault/config:/vault/config:ro
+    ports: []
+    expose: ["8200"]
+    logging: *default-logging
+    deploy: *deploy-lite
+
+
+  kafka:
+    <<: *default-security
+    user: "65532:65532"
+    read_only: false
+    ports: []
+    expose: ["9092"]
+    logging: *default-logging
+    deploy: *deploy-db
+
+  telegram-bot:
+    <<: *default-security
+    user: "65532:65532"
+    ports: []
+    expose: ["9108"]
+    environment:
+      TELEGRAM_METRICS_ENABLED: "true"
+      TELEGRAM_METRICS_HOST: "0.0.0.0"
+      TELEGRAM_METRICS_PORT: "9108"
+    logging: *default-logging
+    deploy: *deploy-lite
+
+  backup-cron:
+    <<: *default-security
+    read_only: false
+    user: "65532:65532"
+    group_add:
+      - "${DOCKER_GID:-998}"
+    tmpfs: ["/tmp"]
+    logging: *default-logging
+    deploy: *deploy-lite

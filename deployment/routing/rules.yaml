@@ -1,0 +1,115 @@
+# Phase B.2 — rule-first fast-path for AutoRouterHook (<1 ms/decision).
+#
+# Rules are evaluated in declaration order; the first hit wins. Patterns
+# use Python re syntax with IGNORECASE.
+#
+# Fields:
+#   pattern      — Python regex. MUST be valid; invalid rules are skipped
+#                  at load with a warning.
+#   category     — one of "chat", "reasoning", "code", "embedding". The
+#                  string is fed into the existing TIER_MATRIX / downgrade
+#                  chain, so rules never bypass tier enforcement.
+#   strict       — if true, the rule wins outright (classifier skipped);
+#                  if false, the rule is a preference — bge-m3 /
+#                  arch-router may override if its category differs.
+#   force_tool   — optional tool name to pin for this turn (e.g.
+#                  `weather_fetch`). Currently informational only; Phase
+#                  B.2 does not yet thread this back to agent_loop —
+#                  we surface it on metadata["auto_routing"]["force_tool"]
+#                  so future work can consume it without schema changes.
+#   description  — human label surfaced in the Prometheus
+#                  `kycai_router_rule_hits_total{pattern=<description>}`
+#                  counter. Pick a short snake_case-or-spaces label.
+
+rules:
+  # ── Strict hits — LLM classifier is never consulted ──────────────────
+
+  # Obvious greetings. Russian: "привет", "здравствуй(те)", "добрый
+  # день/утро/вечер" (and their conjugations). English: "hi", "hello",
+  # "hey".
+  - pattern: "^\\s*(привет|здравств|добр(ое|ый|ый день)|hi|hello|hey)\\b"
+    category: chat
+    strict: true
+    description: "greetings"
+
+  # Fenced code block in the user message → coder tier, always.
+  - pattern: "```[\\s\\S]+```"
+    category: code
+    strict: true
+    description: "fenced_code_block"
+
+  # Explicit slash commands. The existing Level-1 already handles these,
+  # but the rule path double-covers for messages that don't hit the
+  # `.startswith("/code")` check (e.g. a leading space).
+  - pattern: "^\\s*/code\\s"
+    category: code
+    strict: true
+    description: "slash_code"
+
+  - pattern: "^\\s*/think\\s"
+    category: reasoning
+    strict: true
+    description: "slash_think"
+
+  # Weather intent. The existing agent_loop already calls weather_fetch
+  # when is_weather_intent() matches; we mirror that routing intent here
+  # so the model alias is set consistently without waiting on bge-m3.
+  - pattern: "(какая\\s+)?(погода|weather|температура|temperature)\\b"
+    category: chat
+    force_tool: weather_fetch
+    strict: true
+    description: "weather_query"
+
+  # Explicit vault search phrases. Strong enough to be strict — if a user
+  # literally says "найди в моих заметках" they want vault, period.
+  - pattern: "(найди|search|ищи)\\s+(в\\s+моих|in\\s+my)\\s+(заметк|записях|notes)"
+    category: reasoning
+    prefer_tool: vault_search
+    strict: true
+    description: "explicit_vault_search"
+
+  # Short well-being questions: "как дела?", "как ты?", "how are you?".
+  - pattern: "^\\s*(как\\s+(дела|ты)|how\\s+are\\s+you)\\s*\\??\\s*$"
+    category: chat
+    strict: true
+    description: "wellbeing_check"
+
+  # ── Soft hits — classifier can override ──────────────────────────────
+
+  # Ambient vault reference ("расскажи про мои заметки по X"). Soft
+  # because the phrasing can also mean "remind me about" which might be
+  # chat.
+  - pattern: "(мои|моих)\\s+(заметк|запис|нот)"
+    category: reasoning
+    prefer_tool: vault_search
+    strict: false
+    description: "vault_reference"
+
+  # Code generation verbs without a fenced block. "напиши функцию",
+  # "implement a method", etc. Soft because a user might want
+  # pseudocode or explanation, which is reasoning, not code.
+  - pattern: "(напиши|создай|реализуй|write|implement)\\s+(функци|класс|метод|function|class|method)"
+    category: code
+    strict: false
+    description: "code_generation_verb"
+
+  # Mathematical reasoning markers: "докажи", "prove", "derive", "выведи".
+  - pattern: "(докажи|prove|derive|выведи)\\s+"
+    category: reasoning
+    strict: false
+    description: "math_reasoning"
+
+  # Translation intent ("переведи", "translate"). Soft because
+  # translation can be literal (chat) or require domain reasoning.
+  - pattern: "(переведи|translate)\\s+"
+    category: chat
+    strict: false
+    description: "translation"
+
+  # Explanation questions ("что такое X", "explain Y"). Soft — bge-m3
+  # will often classify these as reasoning for complex topics, which
+  # is preferred.
+  - pattern: "^\\s*(что\\s+такое|что\\s+это|explain|what\\s+is|what\\s+are)\\b"
+    category: chat
+    strict: false
+    description: "explain_what_is"

@@ -1,0 +1,90 @@
+#
+# SearXNG config for internal use by KycAI tool-calling (Phase 5.3).
+#
+# Reference: https://docs.searxng.org/admin/settings/settings.html
+#
+# Only values NOT at their upstream default are set here. Everything else
+# inherits from use_default_settings: true so we stay in sync with upstream
+# when we bump the image tag.
+#
+
+use_default_settings: true
+
+# Phase A research-deep-overhaul — bumped engine timeouts from default
+# 3 s to 8 s. The 3 s default was timing out DDG / Startpage on every
+# Cyrillic query, leaving SearXNG to scrape from low-quality fallback
+# engines that returned SEO/porn spam for academic queries.
+outgoing:
+  request_timeout: 8.0
+  max_request_timeout: 12.0
+
+general:
+  instance_name: "kyc-search"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: ""
+  formats:
+    - html
+    - json           # CRITICAL — default is html-only; JSON requests return 403 without this
+
+server:
+  secret_key: "${SEARXNG_SECRET}"
+  base_url: "${SEARXNG_BASE_URL}"
+  limiter: false      # internal network only; no rate-limiting needed
+  image_proxy: false
+  public_instance: false
+  method: "POST"
+  http_protocol_version: "1.1"
+
+redis:
+  url: redis://kyc-valkey:6379/0    # setting key name is "redis" even for Valkey — Valkey is protocol-compatible
+
+ui:
+  static_use_hash: true
+  query_in_title: false
+
+#
+# Whitelisted engines. Everything not listed here is left at upstream default
+# (most are disabled by default; these eight are the ones we want on).
+#
+engines:
+  - name: google
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  # Phase A — Brave engine in SearXNG scrapes the public Brave web UI
+  # without an API key and gets banned (429 storm with 180s suspension
+  # cycles). We only use Brave when the dedicated API key is set in
+  # ``.env`` (kycai's ``_brave_search`` provider via API). Disable
+  # the SearXNG-side scraping engine to stop the bounce loop.
+  - name: brave
+    disabled: true
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false
+  - name: arxiv
+    disabled: false
+  # Phase A — additional research-grade engines. These complement the
+  # /research direct-API providers (Wikipedia opensearch, OpenAlex,
+  # Crossref) by giving SearXNG fan-out access too.
+  #
+  # NOTE: SearXNG's built-in engine namespace is finite. Some sensible-
+  # sounding picks (wikidata-as-search, internet-archive-scholar) need
+  # extra config to load and are skipped here — the direct-API
+  # providers in kycai.tools.search cover those domains anyway.
+  - name: semantic scholar
+    disabled: false
+  - name: pubmed
+    disabled: false
+  - name: openrepos
+    disabled: false

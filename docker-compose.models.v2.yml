@@ -1,0 +1,596 @@
+# ============================================================================
+# KyC / KycAI · v2 LLM platform override (integration mode)
+# ============================================================================
+# Extends the existing `kyc` compose project with two new vLLM backends on
+# the Blackwell GPU plus a litellm-proxy overlay that wires in the complexity
+# router hook. Reuses the existing `kus-internal` network and `hf_cache`
+# volume from docker-compose.yml — NO new network/volume/project.
+#
+# Invocation (merge together with the main compose):
+#
+# .env at repo root has COMPOSE_FILE + COMPOSE_PROJECT_NAME set, so bare
+# commands work:
+#
+#   docker compose up -d vllm-reasoning vllm-coder
+#
+# After models are healthy, run `docker compose up -d litellm-proxy`
+# to apply the hook overlay.
+# ============================================================================
+
+x-blackwell-env: &blackwell-env
+  HF_HOME: /hf-cache
+  HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+  VLLM_FLASH_ATTN_VERSION: "2"
+  TORCH_CUDA_ARCH_LIST: "12.0"
+  VLLM_USE_V1: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_LOGGING_LEVEL: INFO
+  NCCL_P2P_DISABLE: "1"
+
+x-blackwell-health: &blackwell-health
+  interval: 30s
+  timeout: 15s
+  retries: 20
+  start_period: 900s
+
+services:
+
+  # ==========================================================================
+  # REASONING · Qwen3.6 NVFP4 (22 GB, 168 t/s sustained, MTP enabled)
+  # ==========================================================================
+  vllm-reasoning:
+    image: vllm/vllm-openai:cu130-nightly
+    container_name: kyc-vllm-reasoning
+    restart: unless-stopped
+    ipc: host
+    environment:
+      <<: *blackwell-env
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - hf_cache:/hf-cache
+      - vllm_cache:/root/.cache/vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    shm_size: "32gb"
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    networks:
+      - kus-internal
+    command:
+      - sakamakismile/Huihui-Qwen3.6-35B-A3B-abliterated-NVFP4
+      - --served-model-name
+      - kus-reasoning
+      - --port
+      - "8000"
+      - --host
+      - "0.0.0.0"
+      - --kv-cache-dtype
+      - fp8
+      - --max-model-len
+      - "262144"
+      - --reasoning-parser
+      - qwen3
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - qwen3_xml
+      - --enable-expert-parallel
+      - --language-model-only
+      # MTP отключён: acceptance rate измерен 0% на Huihui NVFP4 вариант
+      # (2026-04-19, 5030 drafts × 2 tokens = 10060 drafted / 0 accepted).
+      # Вероятно NVFP4 quantization не сохранил MTP prediction head.
+      # Prefix caching включён вместо MTP — даёт стабильный выигрыш для
+      # диалогов с повторяющимся system prompt / длинным контекстом.
+      - --enable-prefix-caching
+      - --gpu-memory-utilization
+      - "0.30"
+      - --max-num-seqs
+      - "64"
+      - --max-num-batched-tokens
+      - "8192"
+      - --enable-chunked-prefill
+      - --trust-remote-code
+    healthcheck:
+      <<: *blackwell-health
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+
+  # ==========================================================================
+  # CODER (NEW · Phase 7B Option A) — huihui Qwen3-Coder-30B BF16 →
+  #   vLLM on-load FP8 quant. Container kyc-vllm-coder-new on port 8005.
+  # ==========================================================================
+  # Source weights: huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated
+  #   (BF16 safetensors, ~61 GB, downloaded to /data/models/coder/ in Phase 7B
+  #    Commit 4). vLLM quantizes to FP8 at load (--quantization fp8 +
+  #    --dtype bfloat16) — no native FP8 abliterated quant exists yet.
+  # Effective VRAM after quant: ~30 GB weights + ~6 GB hot KV
+  #   (with --swap-space 15 → up to 15 GB cold KV → CPU RAM).
+  # Coexists with old kyc-vllm-coder if cleanup races (hence the -new suffix
+  # on container_name).
+  # ==========================================================================
+  vllm-coder-new:
+    image: vllm/vllm-openai:cu130-nightly
+    container_name: kyc-vllm-coder-new
+    restart: unless-stopped
+    ipc: host
+    depends_on:
+      vllm-reasoning:
+        condition: service_healthy
+    environment:
+      <<: *blackwell-env
+      CUDA_LAUNCH_BLOCKING: "0"
+    volumes:
+      - /data/models/coder:/model:ro
+      - hf_cache:/hf-cache
+      - vllm_cache:/root/.cache/vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    shm_size: "32gb"
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    networks:
+      - kus-internal
+    ports:
+      - "127.0.0.1:8005:8005"           # local debugging only; LiteLLM uses container name
+    command:
+      - --model
+      - /model
+      - --served-model-name
+      - coder
+      - --port
+      - "8005"
+      - --host
+      - "0.0.0.0"
+      - --quantization
+      - fp8
+      - --dtype
+      - bfloat16
+      - --max-model-len
+      - "131072"
+      # 0.38 was 110 MiB shy of 131072-ctx KV cache need; bumped to 0.42
+      # (heavy is at 0.30; total 0.72 of 96 GB = ~69 GB + readerlm 4 GB = 73 GB,
+      # leaves ~23 GB headroom)
+      - --gpu-memory-utilization
+      - "0.42"
+      # vLLM v1: --swap-space renamed → --kv-offloading-size (GB to CPU RAM)
+      - --kv-offloading-size
+      - "15"
+      # OffloadingConnector requires HMA disabled (vLLM v1 constraint)
+      - --disable-hybrid-kv-cache-manager
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - qwen3_coder
+      - --enable-prefix-caching
+      - --kv-cache-dtype
+      - fp8
+      - --max-num-seqs
+      - "64"
+      - --max-num-batched-tokens
+      - "8192"
+      - --enable-chunked-prefill
+      - --trust-remote-code
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8005/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 30
+      start_period: 300s              # FP8 quant + warmup at load takes ~5 min
+
+  # ==========================================================================
+  # ROUTER · Arch-Router-1.5B  —  DECOMMISSIONED 2026-04-27 (Phase G)
+  # ==========================================================================
+  # Phase G operator decision: Arch-Router escalation underused 8.9 GB of
+  # Blackwell VRAM on routing classification while AutoRouterHook had
+  # already absorbed most user traffic via Phase E.19 explicit-alias
+  # bypass. ROUTER_BACKEND was switched from `bge-m3-escalate` to plain
+  # `bge-m3` in .env; this stand-alone vLLM service is no longer needed.
+  #
+  # The 8.9 GB is being repurposed for the OCR vision-language model
+  # (PaddleOCR-VL-1.5, ~3 GB) and the ASR FastAPI worker
+  # (faster-whisper-large-v3-turbo INT8, ~1.6 GB) introduced in Phase G.
+  # Service definition kept commented for fast rollback if hybrid
+  # escalation needs to come back — set ROUTER_BACKEND=bge-m3-escalate
+  # in .env, uncomment this block, `docker compose up -d vllm-router`.
+  # ==========================================================================
+  # vllm-router:
+  #   image: vllm/vllm-openai:cu130-nightly
+  #   container_name: kyc-vllm-router
+  #   restart: unless-stopped
+  #   ipc: host
+  #   environment:
+  #     <<: *blackwell-env
+  #     HF_HUB_OFFLINE: "1"
+  #   volumes:
+  #     - hf_cache:/hf-cache
+  #     - vllm_cache:/root/.cache/vllm
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             device_ids: ['0']
+  #             capabilities: [gpu]
+  #   shm_size: "4gb"
+  #   ulimits:
+  #     memlock: -1
+  #     stack: 67108864
+  #   networks:
+  #     - kus-internal
+  #   ports:
+  #     - "127.0.0.1:8009:8009"
+  #   command:
+  #     - katanemo/Arch-Router-1.5B
+  #     - --served-model-name
+  #     - kus-router
+  #     - --port
+  #     - "8009"
+  #     - --host
+  #     - "0.0.0.0"
+  #     - --max-model-len
+  #     - "16384"
+  #     - --gpu-memory-utilization
+  #     - "0.08"
+  #     - --enable-prefix-caching
+  #     - --trust-remote-code
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-fsS", "http://localhost:8009/health"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 10
+  #     start_period: 180s
+
+  # ==========================================================================
+  # READERLM · Jina ReaderLM-v2 Q5_K_M on llama.cpp CUDA (Phase 7A 2/8)
+  # ==========================================================================
+  # 1.5B param HTML-to-Markdown converter (Apache-2.0 code, CC-BY-NC-4.0
+  # weights — self-hosted internal use). Runs as the Tier-3 fallback after
+  # Trafilatura (Tier-1) and Crawl4AI (Tier-2) in the fetch cascade.
+  # GGUF source: mradermacher/ReaderLM-v2-GGUF (Q5_K_M, 1.2 GiB).
+  # Deployed on Alex1 (Blackwell 96GB) because Alex2 VRAM is saturated
+  # by kus-chat. Port 8083 on the kus-internal network so Alex1
+  # services reach it directly; no external port exposure.
+  # ==========================================================================
+  readerlm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: kyc-readerlm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8083:8083"               # host-local for debugging
+    networks:
+      - kus-internal
+    volumes:
+      - /data/models/gguf:/models:ro        # read-only GGUF mount
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+    command:
+      - --model
+      - /models/ReaderLM-v2.Q5_K_M.gguf
+      - --alias
+      - readerlm
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8083"
+      # ReaderLM-v2 model-card sampling for HTML → Markdown extraction
+      - --temp
+      - "0.0"                               # deterministic output
+      - --top-p
+      - "1.0"
+      - --repeat-penalty
+      - "1.0"
+      # Full GPU offload (Q5_K_M 1.5B fits in ~1.4 GB VRAM)
+      - --n-gpu-layers
+      - "99"
+      # Context: brief spec says 512K; Alex1 headroom is 25 GB free VRAM
+      # so we go with 131K (HTML pages rarely exceed 100K tokens and
+      # KV cache at 512K would consume ~12 GB, cutting too deep into
+      # future model budget). Adjustable later if needed.
+      - --ctx-size
+      - "131072"
+      # Parallel slots for concurrent fetch requests
+      - --parallel
+      - "2"
+      # Flash Attention (Blackwell supports it natively)
+      - --flash-attn
+      - "on"
+      # KV cache compression
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      - --threads
+      - "8"
+      - --threads-http
+      - "4"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+
+  # ==========================================================================
+  # LITELLM-PROXY · overlay adds router hook + chat endpoint env
+  # ==========================================================================
+  # Only overrides volumes/environment. Image/ports/command/network inherited
+  # from docker-compose.yml definition. Reload (with .env exporting
+  # COMPOSE_FILE + COMPOSE_PROJECT_NAME):
+  #   docker compose up -d litellm-proxy
+  # ==========================================================================
+  litellm-proxy:
+    volumes:
+      - ./litellm-config.yaml:/app/config.yaml
+      - ./deployment/litellm/pre_call_hook.py:/app/pre_call_hook.py:ro
+      - ./deployment/litellm/complexity_router.py:/app/complexity_router.py:ro
+      # Phase 7C: expose the kycai.routing.auto_router_hook package so the
+      # LiteLLM callback loader can import it. /app is on sys.path by default,
+      # so this makes `kycai.routing.auto_router_hook` importable.
+      - ./src/kycai:/app/kycai:ro
+      # Phase B.2: rule fast-path YAML at a stable in-container path. The
+      # hook's default ROUTER_RULES_PATH (/opt/kyc/...) is only correct on
+      # the host; the env below re-points it here for the container.
+      - ./deployment/routing/rules.yaml:/app/routing/rules.yaml:ro
+    environment:
+      REMOTE_CHAT_API_BASE: "${REMOTE_CHAT_API_BASE:-http://10.200.0.2:8003/v1}"
+      # Phase 7C auto-routing — points at Alex2 bge-m3-zeroshot service.
+      ROUTER_URL: "${ROUTER_URL:-http://10.200.0.2:8085}"
+      ROUTER_CONFIDENCE_THRESHOLD: "${ROUTER_CONFIDENCE_THRESHOLD:-0.5}"
+      ROUTER_TIMEOUT_SECONDS: "${ROUTER_TIMEOUT_SECONDS:-2.0}"
+      # Phase B.2 — rule fast-path location + classifier backend selection.
+      # ROUTER_BACKEND: bge-m3 (default), arch-router, or hybrid.
+      # ROUTER_ADMIN_TIDS: comma-separated telegram_ids that opt into
+      # ROUTER_ADMIN_BACKEND (default hybrid). Lets us canary on one tid
+      # without flipping the global default.
+      ROUTER_RULES_PATH: "${ROUTER_RULES_PATH:-/app/routing/rules.yaml}"
+      ROUTER_BACKEND: "${ROUTER_BACKEND:-bge-m3}"
+      ROUTER_ADMIN_TIDS: "${ROUTER_ADMIN_TIDS:-}"
+      ROUTER_ADMIN_BACKEND: "${ROUTER_ADMIN_BACKEND:-hybrid}"
+      ROUTER_ARCH_MODEL: "${ROUTER_ARCH_MODEL:-kus-router}"
+      ROUTER_ARCH_BASE: "${ROUTER_ARCH_BASE:-http://vllm-router:8009/v1}"
+      ROUTER_ARCH_TIMEOUT_SECONDS: "${ROUTER_ARCH_TIMEOUT_SECONDS:-5.0}"
+      # Phase B.3 — gated admin-canary for cloud-aware model selection.
+      # Off by default. When true AND caller's telegram_id is in
+      # ROUTER_ADMIN_TIDS AND their tier's cloud_enabled=true, the
+      # scorer in kycai.routing.model_registry may promote to an
+      # OpenRouter alias. Otherwise local routing runs unchanged.
+      CLOUD_ROUTING_ENABLED: "${CLOUD_ROUTING_ENABLED:-false}"
+
+  # ==========================================================================
+  # OCR · PaddleOCR-VL-1.5 (Phase G · 2026-04-27)
+  # ==========================================================================
+  # PaddlePaddle/PaddleOCR-VL-1.5 — 0.9B vision-language model topping
+  # OmniDocBench v1.5 at 94.5%, 109 languages including Russian / Ukrainian
+  # (Cyrillic explicitly evaluated). Apache-2.0. Uses ~3 GB BF16 weights;
+  # serving via vLLM 0.11.1+ official recipe with NaViT image encoder +
+  # ERNIE-4.5-0.3B language head (--trust-remote-code required).
+  #
+  # Replaces 8.9 GB previously held by kyc-vllm-router (Arch-Router) — see
+  # the decommission block above. Net VRAM impact: -8.9 GB (router) +
+  # ~3 GB (OCR) = -5.9 GB freed.
+  #
+  # Reachable inside kus-internal as `kyc-ocr:8086`. LiteLLM alias
+  # `kus-ocr` (added to litellm-config.yaml as Phase G).
+  # ==========================================================================
+  kyc-ocr:
+    image: vllm/vllm-openai:cu130-nightly
+    container_name: kyc-ocr
+    restart: unless-stopped
+    ipc: host
+    environment:
+      <<: *blackwell-env
+      HF_HUB_OFFLINE: "0"  # first-run download from HF — flip to 1 after weights cached
+    volumes:
+      - hf_cache:/hf-cache
+      - vllm_cache:/root/.cache/vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    shm_size: "4gb"
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    networks:
+      - kus-internal
+    ports:
+      - "127.0.0.1:8086:8086"
+    command:
+      - PaddlePaddle/PaddleOCR-VL-1.5
+      - --served-model-name
+      - kus-ocr
+      - --port
+      - "8086"
+      - --host
+      - "0.0.0.0"
+      - --max-model-len
+      - "8192"
+      - --gpu-memory-utilization
+      - "0.04"  # ~3.8 GB on 96 GB Blackwell
+      - --trust-remote-code
+      - --enable-prefix-caching
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8086/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 240s
+
+  # ==========================================================================
+  # ASR · faster-whisper-large-v3-turbo INT8 (Phase G.1 · 2026-04-27)
+  # ==========================================================================
+  # Custom minimal image (docker/asr/) — nvidia/cuda:12.6 runtime +
+  # python 3.10 + faster-whisper 1.1.1 (CTranslate2 backend) + FastAPI
+  # shim exposing the OpenAI Whisper API shape:
+  #
+  #   POST /v1/audio/transcriptions
+  #
+  # so the bot calls it via the existing ``AsyncOpenAI.audio.
+  # transcriptions.create`` client, no special path needed. Loads
+  # Systran/faster-whisper-large-v3-turbo at INT8_FLOAT16 — 99 langs
+  # including Russian, ~1.6 GB VRAM, RTFx ~200 on RTX class.
+  #
+  # Decision history (full rationale in commit messages):
+  # — Phase G initially tried `fedirz/faster-whisper-server` image:
+  #   rejected because that image runs `pip install hatchling` at
+  #   container startup (uv-driven build) and fails without pypi
+  #   egress.
+  # — `onerahmet/openai-whisper-asr-webservice` rejected because its
+  #   API endpoint is `/asr`, not OpenAI-compatible.
+  # — Custom build at docker/asr/Dockerfile is the canonical path.
+  # ==========================================================================
+  kyc-asr:
+    image: kyc-asr:phase-g1
+    build:
+      context: ./docker/asr
+      dockerfile: Dockerfile
+    container_name: kyc-asr
+    restart: unless-stopped
+    environment:
+      # deepdml/faster-whisper-large-v3-turbo-ct2 — community CTranslate2
+      # conversion (the upstream Systran org doesn't ship -turbo at HF
+      # under that name; the deepdml mirror does and matches the
+      # whisper-large-v3-turbo INT8 quality target).
+      WHISPER_MODEL: deepdml/faster-whisper-large-v3-turbo-ct2
+      WHISPER_COMPUTE_TYPE: int8_float16
+      WHISPER_DEVICE: cuda
+      WHISPER_DEVICE_INDEX: "0"
+      HF_HOME: /root/.cache/huggingface
+    # Phase G.2 ephemerality guarantee — voice .ogg blobs that
+    # ``server.py`` stages via ``tempfile.NamedTemporaryFile`` go to
+    # /tmp, which is mounted as a tmpfs (RAM-backed). Even on a crash
+    # before the finally-unlink, data evaporates with the container.
+    # No user audio ever touches disk on the kyc-asr side. 512 MB is
+    # ample headroom — supports ~10 concurrent 50 MB uploads.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    networks:
+      - kus-internal
+    ports:
+      - "127.0.0.1:8087:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 240s
+
+  # ==========================================================================
+  # kyc-tor — Tor SOCKS5 proxy for /onionKyc darknet OSINT (Phase 27)
+  # ==========================================================================
+  # Outbound-only Tor daemon. Listens for SOCKS5 on :9050 and Control on
+  # :9051 — both INTERNAL ONLY (no public port binding). Used exclusively
+  # by the ``kyc-onion`` container which runs the vendored OnionClaw +
+  # TorBot OSINT pipeline.
+  #
+  # Resource cost: ~50 MB RAM, ~0.5% CPU baseline.
+  #
+  # Tier gating (enterprise + admin only) lives in the Telegram handler
+  # at ``kycai/telegram/onion_commands.py`` — this container has no
+  # awareness of users; it just routes packets.
+  # ==========================================================================
+  # NOTE Phase 27 C6: kyc-tor is no longer a compose service on Alex1.
+  # Both Alex1 ISP (Mihomo upstream VPN) and the local DPI block Tor
+  # TLS at the certificate exchange — every relay handshake fails
+  # with "unexpected eof while reading" / TLS_ERROR. Alex2's ISP has
+  # a clean egress with obfs4 bridges working natively, so Tor was
+  # moved to Alex2 as a standalone container:
+  #
+  #   On Alex2: docker run -d --name kyc-tor --restart unless-stopped \
+  #     -p 10.200.0.2:9050:9050 -p 127.0.0.1:9051:9051 \
+  #     kyc-tor:phase-27
+  #
+  # The Tailscale link 10.200.0.1↔10.200.0.2 carries the SOCKS5
+  # traffic privately. kyc-onion below points at TOR_SOCKS_HOST=
+  # 10.200.0.2 instead of the (deleted) kyc-tor docker hostname.
+  # Build context for the image lives at /data/kyc/tor/ on Alex2;
+  # source-of-truth still in this repo at docker/tor/.
+
+  # ==========================================================================
+  # kyc-onion — vendored OnionClaw + TorBot + FastAPI shim (Phase 27)
+  # ==========================================================================
+  # All darknet OSINT capabilities for /onionKyc live here. Routes through
+  # kyc-tor for SOCKS5 access. LLM analysis goes through the existing
+  # litellm-proxy → kus-reasoning (no public cloud calls).
+  #
+  # Resource cost: ~250 MB RAM, ~1% CPU baseline; up to 5% during active
+  # /dive or /map operations.
+  #
+  # Isolation: NO database access, NO Redis access, NO direct kus-internal
+  # network reach into postgres/vault. Compromised .onion content cannot
+  # pivot into our user data.
+  # ==========================================================================
+  kyc-onion:
+    image: kyc-onion:phase-27
+    build:
+      context: ./docker/onion
+      dockerfile: Dockerfile
+      args:
+        ONIONCLAW_REF: main
+        TORBOT_REF: dev
+    container_name: kyc-onion
+    restart: unless-stopped
+    # NOTE Phase 27 C7: Tor lives on the kyc-egress VPS (139219.com,
+    # public 45.12.255.56, ZeroTier 10.42.53.184). The VPS is a
+    # dedicated egress gateway with a clean ISP — Tor bootstraps to
+    # 100% in ~4s with direct egress (no bridges, no PT). kyc-onion
+    # reaches it over the existing kyc-gateway ZeroTier overlay,
+    # which Alex1 already joins (zt IP 10.42.53.183).
+    #
+    # Earlier attempts (C1-C6) ran kyc-tor on Alex1 then on Alex2.
+    # Both ISPs DPI'd Tor TLS at the certificate exchange — neither
+    # bootstrapped past 14%. Putting Tor on the public VPS sidesteps
+    # the DPI entirely.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TOR_SOCKS_HOST: "10.42.53.184"
+      TOR_SOCKS_PORT: "9050"
+      TOR_CONTROL_HOST: "10.42.53.184"
+      TOR_CONTROL_PORT: "9051"
+      LLM_PROVIDER: openai
+      OPENAI_BASE_URL: http://litellm-proxy:4000/v1
+      OPENAI_MODEL: kus-reasoning
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-}
+    networks:
+      - kus-internal
+    # Internal only — no public binding. Telegram bot calls via
+    # http://kyc-onion:8090 over the docker network.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8090/health || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  vllm_cache:          # compiled vLLM kernels (new)

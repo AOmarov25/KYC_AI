@@ -1,0 +1,26 @@
+services:
+  vllm-8b:
+    image: ${VLLM_ROCM_IMAGE:-vllm/vllm-openai-rocm:latest}
+    ipc: host
+    group_add:
+      - "${VIDEO_GID:-44}"
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    devices:
+      - /dev/kfd
+      - /dev/dri
+
+  vllm-24b:
+    image: ${VLLM_ROCM_IMAGE:-vllm/vllm-openai-rocm:latest}
+    ipc: host
+    group_add:
+      - "${VIDEO_GID:-44}"
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    devices:
+      - /dev/kfd
+      - /dev/dri

@@ -1,0 +1,67 @@
+.env
+*.env
+logs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+*.whl
+
+# Virtual envs
+.venv/
+venv/
+env/
+.env
+
+.env
+
+# Pytest / Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+*.lcov
+
+# Ruff
+.ruff_cache/
+
+# MyPy
+.mypy_cache/
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Docker / runtime
+data/workspaces/*/
+*.log
+
+# Prometheus textfile collector runtime output (offsite_sync.sh fallback path)
+logs/metrics/
+
+# Secrets — never commit
+.env
+.env.bak
+.env.*.bak
+*.pem
+*.key
+
+# Ad-hoc operator backups / scratch (not project state)
+*.before-*
+litellm-config.yaml.before-*
+logic.txt
+logs/backups/
+
+# Claude Code runtime state (scheduler, caches — not project config)
+.claude/scheduled_tasks.lock
+.claude/*.cache

@@ -1,0 +1,392 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "uid": "phase-9-business",
+  "title": "KycAI — Phase 9 Business",
+  "tags": ["kycai", "phase-9", "business"],
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "60s",
+  "time": {"from": "now-24h", "to": "now"},
+  "timepicker": {"refresh_intervals": ["30s", "1m", "5m", "15m"]},
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Total users",
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_users_total)", "refId": "A"}
+      ],
+      "options": {"colorMode": "value", "graphMode": "area"}
+    },
+    {
+      "type": "stat",
+      "title": "MAU (active 30d)",
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_users_active_30d)", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "WAU (active 7d)",
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_users_active_7d)", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "New users (7d)",
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_users_new_7d_total", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Paid ratio",
+      "gridPos": {"h": 4, "w": 4, "x": 16, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_users_pro_ratio", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "yellow", "value": 0.05},
+              {"color": "green", "value": 0.15}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Revenue estimate (MRR, USD)",
+      "gridPos": {"h": 4, "w": 4, "x": 20, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_revenue_estimate_monthly_usd", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "currencyUSD"}
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "User growth (total)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_users_total)", "legendFormat": "total", "refId": "A"}
+      ]
+    },
+    {
+      "type": "piechart",
+      "title": "Users by plan",
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "kycai_users_total",
+          "legendFormat": "{{plan}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "pieType": "donut",
+        "legend": {"displayMode": "list", "placement": "right"},
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"]}
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Active 30d by plan",
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "kycai_users_active_30d",
+          "legendFormat": "{{plan}}",
+          "refId": "A"
+        }
+      ],
+      "options": {"orientation": "horizontal", "displayMode": "gradient"}
+    },
+    {
+      "type": "timeseries",
+      "title": "MAU vs WAU",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_users_active_30d)", "legendFormat": "MAU", "refId": "A"},
+        {"expr": "sum(kycai_users_active_7d)", "legendFormat": "WAU", "refId": "B"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Conversion funnel (new users by window)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_users_new_24h_total", "legendFormat": "24h", "refId": "A"},
+        {"expr": "kycai_users_new_7d_total", "legendFormat": "7d", "refId": "B"},
+        {"expr": "kycai_users_new_30d_total", "legendFormat": "30d", "refId": "C"}
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Vault adoption",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 20},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Active notes",
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_vault_notes_active_total)", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Vault users",
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_vault_users_with_notes_total)", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Vault chunks embedded",
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_vault_chunks_embedded_total", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Indexer backlog",
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_vault_chunks_pending_total", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 10},
+              {"color": "red", "value": 100}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Soft-deleted (pending purge)",
+      "gridPos": {"h": 4, "w": 4, "x": 16, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_vault_notes_soft_deleted_total)", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Vault disk bytes",
+      "gridPos": {"h": 4, "w": 4, "x": 20, "y": 21},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(kycai_vault_notes_size_bytes)", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "bytes"}
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Vault notes by plan",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 25},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "kycai_vault_notes_active_total",
+          "legendFormat": "{{plan}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Vault search quality (top score P50/P95)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 25},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(kycai_vault_search_top_score_bucket[15m])))",
+          "legendFormat": "P50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(kycai_vault_search_top_score_bucket[15m])))",
+          "legendFormat": "P95",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Router & operations",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 33},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "piechart",
+      "title": "Router category distribution",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 34},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "kycai_router_category_distribution_total",
+          "legendFormat": "{{category}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "pieType": "pie",
+        "legend": {"displayMode": "list", "placement": "right"},
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"]}
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Explicit overrides (/code & /think)",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 34},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (command) (rate(kycai_router_explicit_overrides_total[5m]))",
+          "legendFormat": "{{command}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Tier downgrades",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 34},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sum by (tier, from_category) (rate(kycai_router_tier_downgrades_total[5m]))",
+          "legendFormat": "{{tier}} {{from_category}}→downgraded",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Last backup success",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 42},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "time() - max by (type) (kycai_backup_last_success_timestamp)",
+          "legendFormat": "{{type}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 3600},
+              {"color": "red", "value": 7200}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Backup size (latest)",
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 42},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "kycai_backup_size_bytes",
+          "legendFormat": "{{type}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "bytes"}
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Backup verify last status",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 42},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "kycai_backup_verify_success", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {"type": "value", "options": {"0": {"text": "FAIL", "color": "red"}}},
+            {"type": "value", "options": {"1": {"text": "PASS", "color": "green"}}}
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Exporter freshness",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 42},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "time() - kycai_exporter_last_success_timestamp",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 180},
+              {"color": "red", "value": 600}
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

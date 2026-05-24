@@ -1,0 +1,80 @@
+# Phase 6A — eval regression alerts.
+#
+# Thresholds calibrated from the 2026-04-20 baseline run (40 queries,
+# 70% overall accuracy). Rule is "baseline - 10pp" per category, not
+# a hardcoded universal 85%. When you run a fresh baseline, update
+# the `expr:` constants in this file to baseline−10pp and bump the
+# TODO comment.
+#
+# Baseline snapshot 2026-04-20 22:42 UTC:
+#   overall  0.70   → alert if  < 0.60
+#   crypto   0.50   → alert if  < 0.40
+#   weather  0.70   → alert if  < 0.60
+#   fact     1.00   → alert if  < 0.90
+#   static   0.50   → alert if  < 0.40
+#   list     0.83   → alert if  < 0.73
+#
+# NOTE: the golden dataset is not a trophy — it surfaces real gaps.
+# Low static/crypto numbers reflect actual bot behaviour today; Phase 6B
+# (memory) and the LIST-MODE prompt iterations are expected to move
+# these. When they do, re-record baseline and bump thresholds.
+
+groups:
+  - name: phase_6a_eval
+    interval: 60s
+    rules:
+      - alert: KycAIEvalAccuracyDropped
+        # Overall accuracy < baseline-10pp. avg() over the per-category
+        # gauge approximates overall because every category weight is
+        # similar (10/10/8/6/6 ≈ comparable).
+        expr: |
+          avg(kycai_eval_accuracy) < 0.60
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+          phase: "6A"
+        annotations:
+          summary: "Eval overall accuracy below 60% (baseline-10pp)"
+          description: |
+            Bot answer quality has regressed. Inspect /var/log/kycai/eval/
+            for the latest report.json to see which category dropped.
+            Runbook: docs/ops/eval-runbook.md
+
+      - alert: KycAIEvalCategoryFailure
+        # Any single category accuracy below its calibrated threshold.
+        # Per-category thresholds baked via `unless` guard — when Phase
+        # 6B lifts the baseline, add specific rules or change this
+        # uniform 0.40 floor.
+        expr: |
+          kycai_eval_accuracy < 0.40
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+          phase: "6A"
+        annotations:
+          summary: "Eval category {{ $labels.category }} below 40%"
+          description: |
+            Category {{ $labels.category }} accuracy: {{ $value | printf "%.0f%%" }}.
+            Likely causes: tool backend (SearXNG/Jina/wttr.in) outage,
+            prompt drift, model regression. Start with the last report
+            in /var/log/kycai/eval/.
+
+      - alert: KycAIEvalStale
+        # No eval run for 36h (cron is daily at 06:00 UTC; 36h covers
+        # a missed run + half-day buffer for operator notice).
+        expr: |
+          time() - kycai_eval_last_run_timestamp > 130000
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          phase: "6A"
+        annotations:
+          summary: "Eval pipeline has not run for >36h"
+          description: |
+            Last run timestamp stale. Check kyc-eval-cron logs:
+            docker logs kyc-eval-cron --tail 50
+            If the job is registered but not firing, ofelia may have
+            lost the docker.sock mount (compose recreate).

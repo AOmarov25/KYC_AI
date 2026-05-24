@@ -1,0 +1,15 @@
+{{- if .Values.openWebUI.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kycai.fullname" . }}-openwebui
+spec:
+  type: {{ .Values.openWebUI.service.type }}
+  selector:
+    app.kubernetes.io/name: {{ include "kycai.name" . }}
+    app.kubernetes.io/component: openwebui
+  ports:
+    - name: http
+      port: {{ .Values.openWebUI.service.port }}
+      targetPort: {{ .Values.openWebUI.service.port }}
+{{- end }}

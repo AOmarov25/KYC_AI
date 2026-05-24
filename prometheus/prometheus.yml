@@ -1,0 +1,114 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: "traefik"
+    static_configs:
+      - targets: ["traefik:8080"]
+    metrics_path: /metrics
+
+  # Phase 11.6 (2026-04-23): removed api-blue / api-green scrape jobs —
+  # services decommissioned, see docs/dr/decommission-log.md.
+
+  # Phase 11.5: api-v1 is the live /api/v1 surface. Phase 11 alert rules
+  # in rules/phase_11_api.yml depend on kycai_api_v1_* metrics; this
+  # scrape makes them load-bearing.
+  - job_name: "api-v1"
+    static_configs:
+      - targets: ["api-v1:8000"]
+    metrics_path: /metrics
+
+  - job_name: "telegram-bot"
+    static_configs:
+      - targets: ["telegram-bot:9108"]
+    metrics_path: /metrics
+
+  - job_name: "pushgateway"
+    # Phase 6A — batch-job metrics (eval runs push gauges here).
+    honor_labels: true
+    static_configs:
+      - targets: ["prometheus-pushgateway:9091"]
+    metrics_path: /metrics
+
+  - job_name: "litellm-proxy"
+    static_configs:
+      - targets: ["litellm-proxy:4000"]
+    metrics_path: /metrics
+
+  - job_name: "vllm"
+    # Phase 7B (2026-04-21): old censored coder "vllm-coder:8000" decommissioned;
+    # replaced by FP8-abliterated kyc-vllm-coder-new on port 8005.
+    static_configs:
+      - targets: ["vllm-reasoning:8000", "vllm-coder-new:8005"]
+        labels:
+          server: alex1
+    metrics_path: /metrics
+
+  # Phase 7B (2026-04-21): llamacpp-alex2 scrape removed. The old chat model
+  # on 10.200.0.2:8003 is gone; current llamacpp-light (8080) and
+  # llamacpp-embedding (8084) return HTTP 501 on /metrics because llama.cpp
+  # needs the `--metrics` server flag (not set to avoid touching Alex2
+  # service config mid-session). Re-add this job after adding `--metrics`
+  # to Alex2's llama.cpp command in deployment/alex2/docker-compose.alex2.yml.
+
+  # Phase 7C: bge-m3-zeroshot router service on Alex2. Exposes
+  # kycai_router_requests_total / _latency_seconds / _errors_total.
+  - job_name: "router-service"
+    static_configs:
+      - targets: ["10.200.0.2:8085"]
+        labels:
+          server: alex2
+    metrics_path: /metrics
+
+  - job_name: "postgres-exporter"
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  - job_name: "node-exporter"
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  - job_name: "cadvisor"
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  # Phase 9C — business metrics exporter (MAU/WAU, vault usage, revenue est.).
+  # Standalone Python container, read-only DB access.
+  - job_name: "metrics-exporter"
+    static_configs:
+      - targets: ["metrics-exporter:9201"]
+    metrics_path: /metrics
+
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["prometheus:9090"]
+
+  - job_name: "blackbox-services"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://vault:8200/v1/sys/health
+          - http://litellm-proxy:4000/health/liveliness
+          # Phase 11.5: probe the live api-v1 service.
+          - http://api-v1:8000/api/v1/health
+          - http://api-v1:8000/health/ready
+          # Phase 11.6: api-blue / api-green targets removed with the
+          # services (see docs/dr/decommission-log.md).
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

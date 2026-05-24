@@ -1,0 +1,6 @@
+apiVersion: v2
+name: kycai
+description: KycAI dev Helm chart scaffold (Traefik ingress, optional Open WebUI)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

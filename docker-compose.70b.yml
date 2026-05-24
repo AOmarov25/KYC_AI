@@ -1,0 +1,46 @@
+version: "3.8"
+
+services:
+  vllm-70b:
+    image: ${VLLM_70B_IMAGE:-vllm/vllm-openai:latest}
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+      VLLM_API_KEY: ${REMOTE_70B_API_KEY:-}
+    command:
+      - --model=${REMOTE_70B_MODEL_ID:-huihui-ai/Huihui3.5-67B-A3B}
+      - --port=8003
+      - --host=0.0.0.0
+      - --max-model-len=${REMOTE_70B_MAX_MODEL_LEN:-4096}
+      - --gpu-memory-utilization=${REMOTE_70B_GPU_UTIL:-0.90}
+      - --enable-auto-tool-choice
+      - --tool-call-parser=hermes
+      - --trust-remote-code
+    ports:
+      - "${REMOTE_70B_BIND_PORT:-8003}:8003"
+    networks:
+      - kus-internal
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8003/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  hf_cache:
+
+networks:
+  kus-internal:
+    external: true

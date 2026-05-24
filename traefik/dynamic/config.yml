@@ -1,0 +1,25 @@
+# Traefik dynamic (file-provider) config.
+#
+# Phase 11.6 (2026-04-23): the previous `api` router + `api-weighted`
+# service routing / → api-blue/api-green was removed when those services
+# were decommissioned (see docs/dr/decommission-log.md). The live
+# /api/v1/* route is registered via Docker labels on the api-v1 service
+# in docker-compose.yml (traefik.http.routers.api-v1.*) — no file-provider
+# entry is needed for it. Paths outside /api/v1 correctly return 404 from
+# Traefik now that there is no catch-all router here.
+#
+# If future work reintroduces file-provider routes, the previous pattern
+# was:
+#   http:
+#     routers:
+#       <name>:
+#         rule: "<traefik rule expression>"
+#         entryPoints: [web]
+#         service: <service-name>
+#     services:
+#       <service-name>:
+#         weighted|loadBalancer: ...
+
+http:
+  routers: {}
+  services: {}

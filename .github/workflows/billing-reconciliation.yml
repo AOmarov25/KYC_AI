@@ -1,0 +1,21 @@
+name: billing-reconciliation
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  reconcile-stage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install -r requirements.txt sqlalchemy pydantic-settings pgvector
+      - name: Run reconciliation report
+        env:
+          DATABASE_URL: ${{ secrets.STAGE_DATABASE_URL }}
+        run: python scripts/billing/reconcile_transactions.py --pending-max-minutes 30

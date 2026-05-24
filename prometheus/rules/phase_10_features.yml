@@ -1,0 +1,55 @@
+groups:
+  - name: phase10.features
+    interval: 30s
+    rules:
+      # Wikilinks graph health — too many broken links signals either
+      # a stale slug map after a rename batch, an indexer failure, or
+      # users mass-creating links to notes they haven't created yet.
+      # Threshold 30% over 30m matches the brief's locked value.
+      - alert: BrokenLinksRatioHigh
+        expr: |
+          (
+            sum(kycai_vault_links_created_total{status="broken"})
+            /
+            clamp_min(sum(kycai_vault_links_created_total), 1)
+          ) > 0.3
+        for: 30m
+        labels:
+          severity: warning
+          service: vault
+          phase: 10B
+        annotations:
+          summary: "Wikilinks broken ratio > 30% for 30m"
+          description: |
+            {{ $value | printf "%.1f%%" }} of wikilinks in the vault are
+            currently broken. Either users are linking to notes that don't
+            exist yet (legitimate — they might create them later) or a slug
+            rename invalidated a batch of links. Check
+            kycai_vault_links_auto_resolved_total to see if the auto-fix
+            on note create is keeping up. If unresolved and growing,
+            inspect link_indexer logs for resolution failures.
+
+      # Revision explosion — Pro-tier users approaching their 50-revision
+      # cap means either a runaway sync agent (LLM tool repeatedly editing
+      # the same note) or a UI bug looping update_note. The histogram is
+      # observed at rollback time, so quiet activity won't trigger this —
+      # only sustained near-cap volume on rollback events does.
+      - alert: RevisionsExplosion
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(kycai_vault_revisions_per_note_bucket{tier="pro"}[30m]))
+          ) > 45
+        for: 30m
+        labels:
+          severity: warning
+          service: vault
+          phase: 10C
+        annotations:
+          summary: "Pro-tier revisions/note p99 > 45 (90% of 50-cap)"
+          description: |
+            P99 of revisions-per-note for pro tier is {{ $value | printf "%.0f" }}
+            (cap=50). Pruning is keeping up at the cap but the user pattern is
+            burning through history fast — could indicate an LLM agent loop or
+            a UI that calls update_note on every keystroke. Investigate
+            top users by inspecting kycai_vault_revisions_created_total
+            rate and correlating with vault_tool_call_total.

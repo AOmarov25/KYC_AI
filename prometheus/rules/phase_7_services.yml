@@ -1,0 +1,160 @@
+groups:
+  - name: phase7.router
+    interval: 30s
+    rules:
+      - alert: RouterServiceDown
+        expr: up{job="router-service"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: router
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "bge-m3-zeroshot auto-router service down"
+          description: "router-service at {{ $labels.instance }} has been unreachable for 2m. Auto-routing hook will fall back to classical complexity router."
+
+      - alert: RouterLatencyP95High
+        expr: histogram_quantile(0.95, sum by (le) (rate(kycai_router_latency_seconds_bucket[5m]))) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+          service: router
+        annotations:
+          summary: "Auto-router P95 latency > 1s"
+          description: "Router P95 {{ $value | printf \"%.2f\" }}s (budget: 1.0s). Sustained high latency degrades every kycai request."
+
+      - alert: RouterNoTrafficWhileApiUp
+        expr: |
+          (
+            rate(kycai_router_requests_total[10m]) == 0
+          ) and on () (
+            avg_over_time(up{job=~"api-blue|api-green|telegram-bot"}[10m]) > 0
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: router
+        annotations:
+          summary: "Router receiving zero traffic while front-end is up"
+          description: "kycai_router_requests_total has been flat for 15m while API/bot are up — likely the hook is not being invoked (config regression) or all requests are bypassing the router."
+
+  - name: phase7.models
+    interval: 30s
+    rules:
+      - alert: VLLMReasoningDown
+        expr: up{job="vllm",instance=~"vllm-reasoning.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: vllm-reasoning
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "Heavy reasoning model unavailable"
+          description: "vllm-reasoning (Huihui-Qwen3.6-35B NVFP4 on Alex1) has been down for 2m. /think and reasoning-tier routes will fail."
+
+      - alert: VLLMCoderDown
+        expr: up{job="vllm",instance=~"vllm-coder.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: vllm-coder
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "Coder model unavailable"
+          description: "vllm-coder-new (Qwen3-Coder-30B FP8 on Alex1) has been down for 2m. /code command will fail."
+
+      - alert: VLLMEngineSleep
+        expr: vllm:engine_sleep_state == 1
+        for: 5m
+        labels:
+          severity: warning
+          service: vllm
+        annotations:
+          summary: "vLLM engine in sleep state"
+          description: "vLLM engine at {{ $labels.instance }} has been in sleep state for 5m — next request will pay cold-start."
+
+  - name: phase7.gateway
+    interval: 30s
+    rules:
+      - alert: LiteLLMProxyDown
+        expr: up{job="litellm-proxy"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: litellm
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "LiteLLM gateway down — ALL bot/API LLM traffic broken"
+          description: "litellm-proxy:4000 has been down for 1m. No model is reachable via `kycai`/`kus-*` aliases."
+
+      - alert: LiteLLMProxyHighErrorRate
+        expr: |
+          (
+            sum(rate(litellm_proxy_failed_requests_metric_total[5m]))
+            /
+            clamp_min(sum(rate(litellm_proxy_total_requests_metric_total[5m])), 1e-9)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: litellm
+        annotations:
+          summary: "LiteLLM proxy error rate > 5%"
+          description: "LiteLLM is returning errors on {{ $value | printf \"%.1%%\" }} of requests over 5m."
+
+      - alert: LiteLLMDeploymentFailuresHigh
+        expr: rate(litellm_deployment_failure_responses_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: litellm
+        annotations:
+          summary: "LiteLLM deployment {{ $labels.deployment }} failing > 0.1 req/s"
+          description: "Upstream model returning errors via LiteLLM: {{ $labels.deployment }} — check vllm/llamacpp health."
+
+  - name: phase7.infra
+    interval: 60s
+    rules:
+      - alert: DiskFillingAlex1
+        expr: |
+          (
+            node_filesystem_avail_bytes{job="node-exporter",mountpoint="/",fstype!~"tmpfs|overlay"}
+            /
+            node_filesystem_size_bytes{job="node-exporter",mountpoint="/",fstype!~"tmpfs|overlay"}
+          ) < 0.10
+        for: 10m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Alex1 root filesystem < 10% free"
+          description: "Root filesystem is at {{ $value | printf \"%.1f\" }}% free — review `/` and `/data` LVM before running out."
+
+      - alert: DiskFillingDataVolume
+        expr: |
+          (
+            node_filesystem_avail_bytes{job="node-exporter",mountpoint="/data",fstype!~"tmpfs|overlay"}
+            /
+            node_filesystem_size_bytes{job="node-exporter",mountpoint="/data",fstype!~"tmpfs|overlay"}
+          ) < 0.10
+        for: 10m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Alex1 /data filesystem < 10% free"
+          description: "/data is at {{ $value | printf \"%.1f\" }}% free — HF model cache lives here; may impact future model pulls."
+
+  - name: phase7.telegram
+    interval: 60s
+    rules:
+      - alert: TelegramPollingLagHigh
+        expr: kycai_telegram_polling_lag_ms > 30000
+        for: 5m
+        labels:
+          severity: warning
+          service: telegram-bot
+          runbook: docs/ops/runbooks/runbook-bot-lag.md
+        annotations:
+          summary: "Telegram polling lag > 30s"
+          description: "Bot is {{ $value | printf \"%.0f\" }}ms behind Telegram updates — users will see delayed responses."

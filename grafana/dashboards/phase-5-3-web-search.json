@@ -1,0 +1,108 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Tool calls by outcome (per 1m)",
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(kycai_tool_requests_total[1m]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "fieldConfig": {"defaults": {"custom": {"stacking": {"mode": "normal"}}}}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Tool latency (p50 / p95 / p99)",
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum by (le, tool) (rate(kycai_tool_latency_seconds_bucket[5m])))", "legendFormat": "p50 {{tool}}"},
+        {"expr": "histogram_quantile(0.95, sum by (le, tool) (rate(kycai_tool_latency_seconds_bucket[5m])))", "legendFormat": "p95 {{tool}}"},
+        {"expr": "histogram_quantile(0.99, sum by (le, tool) (rate(kycai_tool_latency_seconds_bucket[5m])))", "legendFormat": "p99 {{tool}}"}
+      ],
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "piechart",
+      "title": "Search provider wins (last 1h)",
+      "targets": [
+        {"expr": "sum by (provider) (increase(kycai_search_provider_wins_total[1h]))", "legendFormat": "{{provider}}"}
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 8}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Heuristic signal distribution (per 1m)",
+      "targets": [
+        {"expr": "sum by (signal) (rate(kycai_heuristic_signals_total[1m]))", "legendFormat": "{{signal}}"}
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 8},
+      "fieldConfig": {"defaults": {"custom": {"stacking": {"mode": "normal"}}}}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "stat",
+      "title": "strong_yes → no_search rate (last 15m) — alert fires at 0.5/s",
+      "targets": [
+        {"expr": "rate(kycai_search_missed_total[15m])", "legendFormat": "missed /s"}
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 8},
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [
+        {"value": null, "color": "green"},
+        {"value": 0.1, "color": "yellow"},
+        {"value": 0.5, "color": "red"}
+      ]}}}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "kyc-searxng container status (cAdvisor)",
+      "targets": [
+        {"expr": "up{name=\"kyc-searxng\"}", "legendFormat": "searxng up"},
+        {"expr": "rate(container_cpu_usage_seconds_total{name=\"kyc-searxng\"}[1m])", "legendFormat": "cpu /s"}
+      ],
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "timeseries",
+      "title": "Guardrail blocks by category",
+      "targets": [
+        {"expr": "sum by (category) (rate(kycai_guardrail_blocks_total[5m]))", "legendFormat": "{{category}}"}
+      ],
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16}
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "type": "histogram",
+      "title": "Agent-loop iterations (distribution, last 1h)",
+      "targets": [
+        {"expr": "sum by (le) (increase(kycai_agent_loop_iterations_bucket[1h]))"}
+      ],
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 24}
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["phase-5-3", "web-search", "kycai"],
+  "templating": {"list": []},
+  "time": {"from": "now-1h", "to": "now"},
+  "timepicker": {},
+  "timezone": "",
+  "title": "Phase 5.3 — Web Search",
+  "uid": "phase-5-3-web-search",
+  "version": 1,
+  "weekStart": ""
+}

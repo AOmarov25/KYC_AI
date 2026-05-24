@@ -1,0 +1,77 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: telegram-bot
+  group_by: ["alertname", "service", "severity", "instance"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 2h
+  routes:
+    # Critical — short repeat, per-alertname grouping so paging traffic
+    # doesn't coalesce unrelated critical alerts into one message.
+    - matchers: [ 'severity="critical"' ]
+      receiver: telegram-bot
+      group_by: ["alertname", "service", "instance"]
+      group_wait: 10s
+      repeat_interval: 15m
+      continue: false
+
+    # LLM model plane — reasoning/coder/litellm/router. Group per-service so
+    # one bounce doesn't spam but different model outages still arrive separately.
+    - matchers: [ 'service=~"vllm-(reasoning|coder)|litellm|router"' ]
+      receiver: telegram-bot
+      group_by: ["service", "alertname"]
+      group_wait: 15s
+      group_interval: 5m
+      repeat_interval: 1h
+      continue: false
+
+    # Host/disk/gpu — less urgent, longer repeat to avoid fatigue.
+    - matchers: [ 'service="host"' ]
+      receiver: telegram-bot
+      group_by: ["alertname", "service"]
+      group_wait: 60s
+      repeat_interval: 6h
+      continue: false
+
+    # Warning default — group by alertname+service.
+    - matchers: [ 'severity="warning"' ]
+      receiver: telegram-bot
+      group_by: ["alertname", "service"]
+      repeat_interval: 2h
+
+inhibit_rules:
+  # When LiteLLM gateway is down, per-deployment LiteLLM failure-rate noise
+  # is redundant — root cause is the gateway itself.
+  - source_matchers: [ 'alertname="LiteLLMProxyDown"' ]
+    target_matchers: [ 'alertname=~"LiteLLMProxyHighErrorRate|LiteLLMDeploymentFailuresHigh"' ]
+    equal: ['service']
+
+  # When a model's vllm process is down, derivative alerts about that model's
+  # error rate or latency via LiteLLM are already explained by the root cause.
+  - source_matchers: [ 'alertname=~"VLLMReasoningDown|VLLMCoderDown|RouterServiceDown"' ]
+    target_matchers: [ 'alertname="LiteLLMDeploymentFailuresHigh"' ]
+    equal: []
+
+receivers:
+  - name: telegram-bot
+    telegram_configs:
+      - bot_token: ${ALERTMANAGER_TELEGRAM_BOT_TOKEN}
+        chat_id: ${ALERTMANAGER_TELEGRAM_CHAT_ID}
+        parse_mode: HTML
+        message_thread_id: ${ALERTMANAGER_TELEGRAM_THREAD_ID}
+        message: |
+          <b>[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}</b>
+
+          <b>Severity:</b> {{ .CommonLabels.severity }}
+          <b>Service:</b> {{ .CommonLabels.service }}
+          <b>Summary:</b> {{ .CommonAnnotations.summary }}
+          <b>Description:</b> {{ .CommonAnnotations.description }}
+
+          <b>Alerts:</b> {{ len .Alerts }}
+          <b>StartsAt:</b> {{ (index .Alerts 0).StartsAt }}
+          {{- if .CommonLabels.runbook }}
+          <b>Runbook:</b> {{ .CommonLabels.runbook }}
+          {{- end }}
+        send_resolved: true

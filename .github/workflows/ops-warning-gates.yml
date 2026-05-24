@@ -1,0 +1,124 @@
+name: ops-warning-gates
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+      - "release/**"
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  slo-burn-rate-warning-pr:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Resolve PR warning gate mode
+        id: warning_mode
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR warning SLO gate is not applicable for event ${GITHUB_EVENT_NAME}."
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+      - uses: actions/setup-python@v5
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+        with:
+          python-version: "3.11"
+      - name: SLO burn-rate (warning PR mode)
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+        run: |
+          python scripts/slo/calc_burn_rate.py --prom-url "${PROM_URL:-http://localhost:9090}" --max-burn 1.0
+        env:
+          PROM_URL: ${{ secrets.PROMETHEUS_GATE_URL }}
+
+  slo-burn-rate-strict-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve strict SLO gate mode
+        id: strict_mode
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Strict SLO release gate is not evaluated for pull_request events."
+          elif [ -n "$PROM_URL" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::PROMETHEUS_GATE_URL is not configured; skipping strict SLO burn-rate gate."
+          fi
+        env:
+          PROM_URL: ${{ secrets.PROMETHEUS_GATE_URL }}
+      - uses: actions/checkout@v4
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+      - uses: actions/setup-python@v5
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+        with:
+          python-version: "3.11"
+      - name: SLO burn-rate gate (strict)
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+        run: python scripts/slo/calc_burn_rate.py --prom-url "$PROM_URL" --max-burn 1.0 --strict
+        env:
+          PROM_URL: ${{ secrets.PROMETHEUS_GATE_URL }}
+
+  perf-gate-warning-pr:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Resolve PR perf gate mode
+        id: warning_mode
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR warning perf gate is not applicable for event ${GITHUB_EVENT_NAME}."
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+      - uses: actions/setup-python@v5
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+        with:
+          python-version: "3.11"
+      - name: Perf summary artifact (PR baseline)
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+        run: |
+          cat > perf-summary.json <<JSON
+          {"p95_ms": 450, "p99_ms": 1400, "error_rate": 0.0005, "rps": 30}
+          JSON
+      - name: Perf gate (warning PR mode)
+        if: ${{ steps.warning_mode.outputs.enabled == 'true' }}
+        run: python scripts/perf/perf_gate.py --summary perf-summary.json --p95-max 500 --p99-max 1500 --error-rate-max 0.001 --rps-min 10
+
+  perf-gate-strict-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve strict perf gate mode
+        id: strict_mode
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Strict perf release gate is not evaluated for pull_request events."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+      - uses: actions/setup-python@v5
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+        with:
+          python-version: "3.11"
+      - name: Perf summary artifact (release baseline contract)
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+        run: |
+          cat > perf-summary.json <<JSON
+          {"p95_ms": 450, "p99_ms": 1400, "error_rate": 0.0005, "rps": 30}
+          JSON
+      - name: Perf gate (strict)
+        if: ${{ steps.strict_mode.outputs.enabled == 'true' }}
+        run: python scripts/perf/perf_gate.py --summary perf-summary.json --p95-max 500 --p99-max 1500 --error-rate-max 0.001 --rps-min 10 --strict

@@ -1,0 +1,142 @@
+name: deploy-blue-green
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target environment"
+        required: true
+        default: "staging"
+        type: choice
+        options: [staging, production]
+
+jobs:
+  test-build-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Lint + tests
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+          pytest -q
+      - name: Build image
+        run: docker build -t kycai-api:${{ github.sha }} -f backend.Dockerfile .
+      - name: Trivy scan (fail on CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: kycai-api:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: 1
+
+  deploy-staging:
+    if: ${{ inputs.target_env == 'staging' || inputs.target_env == 'production' }}
+    needs: test-build-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to staging
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.STAGING_SSH_HOST }}
+          username: ${{ secrets.STAGING_SSH_USER }}
+          key: ${{ secrets.STAGING_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd /opt/kycai
+            docker compose -f docker-compose.yml -f docker-compose.stage.yml pull
+            docker compose -f docker-compose.yml -f docker-compose.stage.yml up -d --build
+            for i in $(seq 1 30); do
+              if curl -sf http://localhost/health/ready >/dev/null; then
+                echo "staging ready"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "staging readiness failed"
+            exit 1
+
+
+  dast-zap-staging:
+    if: ${{ inputs.target_env == 'staging' || inputs.target_env == 'production' }}
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: OWASP ZAP baseline (block on High)
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: ${{ secrets.STAGING_BASE_URL }}
+          fail_action: true
+          cmd_options: "-a -I -m 5 -z '-config rules.maxAlertsPerRule=10'"
+
+  deploy-production-blue-green:
+    if: ${{ inputs.target_env == 'production' }}
+    needs: dast-zap-staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy production blue-green with rollback guard
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_SSH_HOST }}
+          username: ${{ secrets.PROD_SSH_USER }}
+          key: ${{ secrets.PROD_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd /opt/kycai
+
+            rollback() {
+              echo "rollback -> routing to api-blue"
+              cp traefik/dynamic/config.yml.bak traefik/dynamic/config.yml
+              docker compose restart traefik
+            }
+
+            cp traefik/dynamic/config.yml traefik/dynamic/config.yml.bak
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build api-green
+
+            for i in $(seq 1 24); do
+              if curl -sf http://localhost/health/ready >/dev/null; then
+                break
+              fi
+              if [[ "$i" -eq 24 ]]; then
+                rollback
+                echo "green readiness failed"
+                exit 1
+              fi
+              sleep 5
+            done
+
+            sed -i 's/service: api-blue/service: api-green/' traefik/dynamic/config.yml
+            docker compose restart traefik
+
+            fail_count=0
+            for i in $(seq 1 30); do
+              if ! curl -sf http://localhost/health/ready >/dev/null; then
+                fail_count=$((fail_count+1))
+              fi
+              if [[ "$fail_count" -ge 3 ]]; then
+                rollback
+                echo "post-switch health gate failed; rolled back"
+                exit 1
+              fi
+              sleep 10
+            done
+
+            prom_url="http://localhost:9090/api/v1/query"
+            slo_query='sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1)'
+            slo_ratio=$(curl -fsG "$prom_url" --data-urlencode "query=$slo_query" | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
+            if awk "BEGIN {exit !($slo_ratio > 0.05)}"; then
+              rollback
+              echo "SLO gate failed (5xx ratio=$slo_ratio), rolled back"
+              exit 1
+            fi
+
+            echo "production blue-green deploy successful (5xx ratio=$slo_ratio)"

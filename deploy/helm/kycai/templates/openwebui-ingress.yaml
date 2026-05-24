@@ -1,0 +1,25 @@
+{{- if and .Values.openWebUI.enabled .Values.openWebUI.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "kycai.fullname" . }}-openwebui
+  annotations:
+    {{- toYaml .Values.openWebUI.ingress.annotations | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.openWebUI.ingress.className }}
+  rules:
+    {{- range .Values.openWebUI.ingress.hosts }}
+    - host: {{ .host }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "kycai.fullname" $ }}-openwebui
+                port:
+                  number: {{ $.Values.openWebUI.service.port }}
+          {{- end }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,100 @@
+global:
+  imagePullSecrets: []
+
+api:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: ghcr.io/example/kycai-api
+    tag: latest
+    pullPolicy: IfNotPresent
+  env:
+    APP_ENV: development
+    LOG_LEVEL: INFO
+    KAFKA_ENABLED: "true"
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    REMOTE_70B_ENABLED: "false"
+    REMOTE_70B_API_BASE: https://REMOTE_70B_PLACEHOLDER/v1
+    REMOTE_70B_MODEL: hosted_vllm/REMOTE_70B_PLACEHOLDER
+  secrets:
+    API_JWT_SECRET: REPLACE_ME_API_JWT_SECRET
+    LITELLM_MASTER_KEY: REPLACE_ME_LITELLM_MASTER_KEY
+    REMOTE_70B_API_KEY: REPLACE_ME_REMOTE_70B_API_KEY
+    TOKEN_ENCRYPTION_KEY: REPLACE_ME_TOKEN_ENCRYPTION_KEY
+  service:
+    type: ClusterIP
+    port: 8000
+  ingress:
+    enabled: true
+    className: traefik
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: web
+    hosts:
+      - host: kycai.local
+        paths:
+          - path: /
+            pathType: Prefix
+
+grafana:
+  dashboards:
+    enabled: true
+
+openWebUI:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: ghcr.io/open-webui/open-webui
+    tag: v0.5.10
+    pullPolicy: IfNotPresent
+  env:
+    WEBUI_AUTH: "true"
+    ENABLE_SIGNUP: "false"
+    DEFAULT_USER_ROLE: "pending"
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  livenessProbe:
+    path: /health
+    initialDelaySeconds: 30
+    periodSeconds: 20
+  readinessProbe:
+    path: /health
+    initialDelaySeconds: 10
+    periodSeconds: 10
+  secrets:
+    WEBUI_SECRET_KEY: REPLACE_ME_OPEN_WEBUI_SECRET_KEY
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: true
+    className: traefik
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: web
+      traefik.ingress.kubernetes.io/router.middlewares: "security-headers@file,rate-limit-ui@file"
+      traefik.ingress.kubernetes.io/router.tls: "true"
+    hosts:
+      - host: openwebui.local
+        paths:
+          - path: /
+            pathType: Prefix
+
+payments:
+  enabled: false
+  usdt:
+    tron_wallet: TPLACEHOLDER_TRON_WALLET
+    erc20_wallet: 0xPLACEHOLDER_ERC20_WALLET
+    webhook_secret: REPLACE_ME_USDT_WEBHOOK_SECRET

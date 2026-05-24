@@ -1,0 +1,706 @@
+# ============================================================================
+# LiteLLM Proxy · KyC/KycAI (integration mode, merged 2026-04-19)
+# ============================================================================
+# Two families live here simultaneously during transition:
+#
+#   kus-ai-*        — legacy groups consumed by kyc-api-blue/green via env vars
+#                      REMOTE_8B / 24B / 70B / EMBED / VISION. Backends are
+#                      currently offline (vllm-8b/24b/70b stopped) — entries
+#                      kept for backwards compatibility until API switches to
+#                      the new kus-chat/reasoning/coder routing.
+#
+#   kycai / kus-* — new 3-model platform:
+#       kycai                → pre_call_hook → one of the three below
+#       kus-chat               → Alex2 llama.cpp ROCm (Qwen3.6 GGUF Q4_K_M)
+#       kus-reasoning          → Alex1 vLLM NVFP4 + MTP
+#       kus-coder              → Alex1 vLLM FP8
+# ============================================================================
+
+model_list:
+  # =========================================================================
+  # LEGACY · api-blue/green dependencies (do not remove until cutover)
+  # =========================================================================
+  - model_name: kus-ai-8b
+    litellm_params:
+      model: os.environ/REMOTE_8B_MODEL
+      api_base: os.environ/REMOTE_8B_API_BASE
+      api_key: internal-key
+      rpm: 120
+      tpm: 200000
+
+  - model_name: kus-ai-24b
+    litellm_params:
+      model: os.environ/REMOTE_24B_MODEL
+      api_base: os.environ/REMOTE_24B_API_BASE
+      api_key: internal-key
+      rpm: 60
+      tpm: 100000
+
+  - model_name: kus-ai-70b
+    litellm_params:
+      model: os.environ/REMOTE_70B_MODEL
+      api_base: os.environ/REMOTE_70B_API_BASE
+      api_key: os.environ/REMOTE_70B_API_KEY
+      rpm: 30
+      tpm: 50000
+
+  - model_name: kus-ai-vision
+    litellm_params:
+      model: os.environ/REMOTE_VISION_MODEL
+      api_base: os.environ/REMOTE_VISION_API_BASE
+      api_key: internal-key
+      rpm: 30
+      tpm: 40000
+
+  - model_name: kus-embed
+    litellm_params:
+      # Switched 2026-04-21 (Phase 7B Commit 12): point at new llama.cpp
+      # embedding server on Alex2 (Qwen3-Embedding-0.6B Q8_0, 1024-dim).
+      # encoding_format pinned to "float" because llama.cpp's openai-
+      # compat endpoint rejects null/absent encoding_format (type strict).
+      model: openai/embedding
+      api_base: http://10.200.0.2:8084/v1
+      api_key: "dummy"
+      encoding_format: float
+    model_info:
+      id: kus-embed-alex2
+      base_model: Qwen/Qwen3-Embedding-0.6B-GGUF
+      mode: embedding
+      output_vector_size: 1024
+
+  # =========================================================================
+  # NEW · kycai router + 3-model platform
+  # =========================================================================
+  - model_name: kycai
+    litellm_params:
+      model: openai/kus-chat
+      api_base: os.environ/REMOTE_CHAT_API_BASE
+      api_key: "dummy"
+    model_info:
+      id: kycai-router
+      mode: chat
+      supports_function_calling: true
+
+  - model_name: kus-chat
+    litellm_params:
+      # Switched 2026-04-21 (Phase 7B Commit 12): point at new llama.cpp
+      # light-tier server on Alex2 (huihui Qwen3.5-9B abliterated Q5_K_M).
+      # Thinking mode disabled at request-side to surface clean content.
+      model: openai/light
+      api_base: http://10.200.0.2:8080/v1
+      api_key: "dummy"
+      temperature: 0.7
+      top_p: 0.8
+      presence_penalty: 1.5
+      max_tokens: 32768
+      extra_body:
+        top_k: 20
+        min_p: 0.0
+        repetition_penalty: 1.0
+        chat_template_kwargs:
+          enable_thinking: false
+      timeout: 180
+      stream_timeout: 60
+    model_info:
+      id: kus-chat-alex2
+      base_model: mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 32768
+
+  - model_name: kus-reasoning
+    litellm_params:
+      model: openai/kus-reasoning
+      api_base: http://vllm-reasoning:8000/v1
+      api_key: "dummy"
+      temperature: 1.0
+      top_p: 0.95
+      presence_penalty: 1.5
+      max_tokens: 81920
+      extra_body:
+        top_k: 20
+        min_p: 0.0
+        repetition_penalty: 1.0
+        chat_template_kwargs:
+          enable_thinking: true
+          preserve_thinking: true
+      timeout: 600
+      stream_timeout: 180
+    model_info:
+      id: kus-reasoning-alex1
+      base_model: sakamakismile/Huihui-Qwen3.6-35B-A3B-abliterated-NVFP4
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      max_input_tokens: 262144
+
+  - model_name: kus-coder
+    litellm_params:
+      # Switched 2026-04-21 (Phase 7B Commit 12): point at new vLLM coder-new
+      # on Alex1:8005 (huihui Qwen3-Coder-30B BF16 → on-load FP8 quant).
+      # Container name `vllm-coder-new` on kus-internal docker network.
+      model: openai/coder
+      api_base: http://vllm-coder-new:8005/v1
+      api_key: "dummy"
+      temperature: 0.7
+      top_p: 0.8
+      max_tokens: 65536
+      extra_body:
+        top_k: 20
+        repetition_penalty: 1.05
+      timeout: 600
+      stream_timeout: 180
+    model_info:
+      id: kus-coder-alex1
+      base_model: huihui-ai/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 131072
+
+  # Phase G — OCR vision-language model. PaddleOCR-VL-1.5 (0.9B, Apache-2.0,
+  # 109 languages including Russian, OmniDocBench v1.5 = 94.5%). Served by
+  # kyc-ocr container on port 8086 inside kus-internal. ~3 GB BF16 VRAM —
+  # 8.9 GB previously used by Arch-Router (kyc-vllm-router) decommissioned.
+  - model_name: kus-ocr
+    litellm_params:
+      model: openai/kus-ocr
+      api_base: http://kyc-ocr:8086/v1
+      api_key: "dummy"
+      temperature: 0.0
+      max_tokens: 4096
+      timeout: 300
+    model_info:
+      id: kus-ocr-paddle-vl-1.5
+      base_model: PaddlePaddle/PaddleOCR-VL-1.5
+      mode: chat
+      supports_vision: true
+      supports_function_calling: false
+      max_input_tokens: 8192
+
+  # Phase B.0 — Arch-Router-1.5B (Built with DigitalOcean). Served by
+  # kyc-vllm-router on port 8009 inside kus-internal. Used for routing
+  # classification; Phase B.2 will wire this into AutoRouterHook. Tool
+  # calling is disabled because Arch-Router is a classification model,
+  # not a tool-using agent.
+  - model_name: kus-router
+    litellm_params:
+      model: openai/kus-router
+      api_base: http://vllm-router:8009/v1
+      api_key: "dummy"
+      timeout: 30
+      stream_timeout: 30
+    model_info:
+      id: kus-router-arch-1-5b
+      base_model: katanemo/Arch-Router-1.5B
+      mode: chat
+      supports_function_calling: false
+      max_input_tokens: 16384
+
+  # ============================================================================
+  # OpenRouter — cloud tier (Phase B.3). provider.data_collection=deny
+  # opts out of upstream telemetry by default. HTTP-Referer + X-Title
+  # populate OpenRouter's "app attribution" fields so spend shows up
+  # under KYCai in the OR dashboard.
+  # ============================================================================
+
+  - model_name: or-sonnet-4
+    litellm_params:
+      model: openrouter/anthropic/claude-sonnet-4.6
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider:
+          data_collection: deny
+    model_info:
+      id: or-claude-sonnet-4-6
+      base_model: anthropic/claude-sonnet-4.6
+      mode: chat
+      supports_function_calling: true
+      supports_vision: true
+      max_input_tokens: 200000
+
+  - model_name: or-deepseek
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v3.2
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 60
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider:
+          sort: throughput
+          data_collection: deny
+    model_info:
+      id: or-deepseek-v3
+      base_model: deepseek/deepseek-v3.2
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 128000
+
+  - model_name: or-deepseek-r1
+    litellm_params:
+      model: openrouter/deepseek/deepseek-r1-0528
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 120
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider:
+          data_collection: deny
+    model_info:
+      id: or-deepseek-r1
+      base_model: deepseek/deepseek-r1
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 65536
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Phase E.2 — T0 free-tier OpenRouter aliases (PRO+ users).
+  # Free models have 50 RPD without OR balance, 1000 RPD with $10+ balance.
+  # All four have native function calling and were chosen for predictable
+  # cost (no openrouter/auto routing surprises) and refusal posture
+  # acceptable for KycAI use case.
+  # ─────────────────────────────────────────────────────────────────────────
+
+  - model_name: or-free-chat
+    litellm_params:
+      model: openrouter/qwen/qwen3-next-80b-a3b-instruct:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-qwen3-next-80b-free
+      base_model: qwen/qwen3-next-80b-a3b-instruct
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 262144
+
+  - model_name: or-free-reason
+    litellm_params:
+      model: openrouter/z-ai/glm-4.5-air:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 120
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-glm-air-free
+      base_model: z-ai/glm-4.5-air
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      max_input_tokens: 131072
+
+  - model_name: or-free-coder
+    litellm_params:
+      model: openrouter/qwen/qwen3-coder:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-qwen3-coder-free
+      base_model: qwen/qwen3-coder
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 262000
+
+  - model_name: or-free-bigchat
+    litellm_params:
+      model: openrouter/openai/gpt-oss-120b:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-gpt-oss-120b-free
+      base_model: openai/gpt-oss-120b
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      max_input_tokens: 131072
+
+  # REPOINTED 2026-04-26: was openrouter/auto (unpredictable cost +
+  # refusal posture). Now points at qwen3-next-80b-a3b free chain head
+  # so existing callers that hardcoded `or-free` keep working.
+  - model_name: or-free
+    litellm_params:
+      model: openrouter/qwen/qwen3-next-80b-a3b-instruct:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-free-redirect
+      base_model: qwen/qwen3-next-80b-a3b-instruct
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 262144
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Phase E.3 — T1 cheap-tier OpenRouter aliases (MAX/zeroclaw+ users).
+  # Pricing band $0.075–$0.20 per Mtok input. or-deepseek already covers
+  # the chat slot in this band; T1 adds reasoning, coder-flash, vision,
+  # and long-context fast-reasoning specialists.
+  # ─────────────────────────────────────────────────────────────────────────
+
+  - model_name: or-glm-air
+    litellm_params:
+      model: openrouter/z-ai/glm-4.5-air
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 120
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-glm-air
+      base_model: z-ai/glm-4.5-air
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      max_input_tokens: 131072
+
+  - model_name: or-qwen-coder-flash
+    litellm_params:
+      model: openrouter/qwen/qwen3-coder-flash
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 120
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-qwen3-coder-flash
+      base_model: qwen/qwen3-coder-flash
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 1000000
+
+  - model_name: or-mistral-small
+    litellm_params:
+      model: openrouter/mistralai/mistral-small-3.2-24b-instruct
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 60
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-mistral-small-3-2
+      base_model: mistralai/mistral-small-3.2-24b-instruct
+      mode: chat
+      supports_function_calling: true
+      supports_vision: true
+      max_input_tokens: 128000
+
+  - model_name: or-grok-fast
+    litellm_params:
+      model: openrouter/x-ai/grok-4-fast
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-grok-4-fast
+      base_model: x-ai/grok-4-fast
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 2000000
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Phase E.4 — T2 mid-tier OpenRouter aliases (ENTERPRISE+ users).
+  # Pricing band $0.39–$0.78/Mtok input. Flagship picks per research:
+  # GLM-4.6 beats Sonnet-4 on agentic coding at 1/8 the cost; MiMo-V2.5
+  # hits 57.2% on SWE-bench Pro; Kimi-K2-0905 designed for 200-300
+  # sequential tool calls (perfect KycAI vault+research workflow);
+  # Qwen3-max strongest RU chat in mid band.
+  # ─────────────────────────────────────────────────────────────────────────
+
+  - model_name: or-glm-46
+    litellm_params:
+      model: openrouter/z-ai/glm-4.6
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-glm-4-6
+      base_model: z-ai/glm-4.6
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      max_input_tokens: 204800
+
+  - model_name: or-mimo
+    litellm_params:
+      model: openrouter/xiaomi/mimo-v2.5
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-mimo-v2-5
+      base_model: xiaomi/mimo-v2.5
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 1048576
+
+  - model_name: or-kimi-k2
+    litellm_params:
+      model: openrouter/moonshotai/kimi-k2-0905
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-kimi-k2-0905
+      base_model: moonshotai/kimi-k2-0905
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 262144
+
+  - model_name: or-qwen-max
+    litellm_params:
+      model: openrouter/qwen/qwen3-max
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-qwen3-max
+      base_model: qwen/qwen3-max
+      mode: chat
+      supports_function_calling: true
+      max_input_tokens: 262144
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Phase E.5 — T3 expensive (ENTERPRISE budget cap) + T4 premium (manual
+  # /opus only, ADMIN). HIGH refusal posture for Anthropic/Google/OpenAI
+  # noted — gated to ENTERPRISE+ via TIER_CLOUD_MATRIX in plans.py.
+  # NOTE: existing or-sonnet-4 (claude-sonnet-4.6, $3/$15) already covers
+  # the Sonnet slot — kept as-is per operator (4.6 verified in OR catalog).
+  # ─────────────────────────────────────────────────────────────────────────
+
+  - model_name: or-haiku-45
+    litellm_params:
+      model: openrouter/anthropic/claude-haiku-4.5
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-claude-haiku-4-5
+      base_model: anthropic/claude-haiku-4.5
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 200000
+
+  - model_name: or-gemini-pro
+    litellm_params:
+      model: openrouter/google/gemini-2.5-pro
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-gemini-2-5-pro
+      base_model: google/gemini-2.5-pro
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 1048576
+
+  - model_name: or-gpt5
+    litellm_params:
+      model: openrouter/openai/gpt-5
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 180
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-gpt-5
+      base_model: openai/gpt-5
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 400000
+
+  # T4 — never auto-routed. Manual /opus command only (gated in handler).
+  - model_name: or-opus-45
+    litellm_params:
+      model: openrouter/anthropic/claude-opus-4.5
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 240
+      extra_headers:
+        HTTP-Referer: https://kycai.net
+        X-Title: KYCai
+      extra_body:
+        provider: { data_collection: deny }
+    model_info:
+      id: or-claude-opus-4-5
+      base_model: anthropic/claude-opus-4.5
+      mode: chat
+      supports_function_calling: true
+      supports_reasoning: true
+      supports_vision: true
+      max_input_tokens: 200000
+
+# ============================================================================
+# Router settings (fallbacks) — only applied to new kus-* groups
+# ============================================================================
+router_settings:
+  # Phase B.1 — was `simple-shuffle` (uniform round-robin). Switched to
+  # `latency-based-routing` so LiteLLM picks the healthiest deployment
+  # per model_name across all mapped backends (reasoning / coder /
+  # chat fallbacks). Each model_name currently has a single deployment,
+  # so the practical effect today is minor, but the config is future-
+  # proofed for when we add OpenRouter / second vLLM replicas.
+  routing_strategy: latency-based-routing
+  num_retries: 2
+  timeout: 600
+  fallbacks:
+    # 2026-04-26 — full OR detachment per operator request. All
+    # automatic routing to OpenRouter is disabled:
+    #   * kus-* fallback chains contain only local kus-* aliases.
+    #   * or-* fallback chains removed entirely — direct or-* calls
+    #     (e.g. /opus admin command) error out explicitly on upstream
+    #     failure rather than cascading to a different OR model. This
+    #     keeps OR usage observable and prevents silent cross-model
+    #     spend.
+    # The or-* aliases themselves remain registered in model_list so
+    # explicit calls like /opus → or-opus-45 still work. Restore by
+    # putting the prior chains back and flipping CLOUD_ROUTING_ENABLED.
+    - kus-coder: ["kus-reasoning"]
+    - kus-reasoning: ["kus-chat"]
+    - kus-chat: ["kus-reasoning"]
+  context_window_fallbacks:
+    - kus-chat: ["kus-reasoning"]
+
+# ============================================================================
+# LiteLLM settings
+# ============================================================================
+litellm_settings:
+  drop_params: true
+  set_verbose: false
+  json_logs: true
+  telemetry: false
+  # Phase 7C: AutoRouterHook replaces the rule-based kycai→kus-* complexity
+  # router. The new hook (1) handles all completions, not only model=kycai,
+  # (2) classifies via bge-m3-zeroshot at http://10.200.0.2:8085/route, and
+  # (3) applies TIER_MATRIX enforcement with a downgrade chain. The legacy
+  # complexity_router.py stays mounted for manual runs + reference tests.
+  # Pre-call routing hook (auto_router_hook implements async_pre_call_hook
+  # only — that one fires off the litellm.callbacks list).
+  callbacks: ["kycai.routing.auto_router_hook.proxy_handler_instance", "prometheus"]
+  # Stage 5 real-tracking 2026-04-25 — Findings 3+4 fix. The success_callback
+  # list is what feeds litellm._async_success_callback, which is the loop the
+  # logging machinery iterates for async_log_success_event. Putting the
+  # cost-tracker here (instead of in `callbacks` above) makes it fire after
+  # every successful completion — direct proxy calls AND bot-routed traffic
+  # — so cloud_call_log + user_cloud_budget + kycai_cloud_* Prometheus
+  # series populate exactly the same way regardless of entry point. Dedup-by-
+  # or_gen_id inside the handler protects against the bot's lite_client
+  # also writing during the transitional period.
+  success_callback: ["kycai.llm.litellm_callbacks.stage5_handler"]
+  # Phase B.1 — enable exact-match response cache. The spec called for
+  # `type: redis-semantic` (embedding-based similarity match), but the
+  # live Redis image is plain `redis:7-alpine` without the RediSearch
+  # module required for vector indexing. Per the spec edge-case
+  # guidance: fall back to exact-match `redis` cache. This still catches
+  # duplicate identical requests (e.g. retry loops, A/B comparisons).
+  # Upgrading Redis to `redis/redis-stack-server` in a separate phase
+  # would unlock `redis-semantic`; tracked as follow-up (see phase-b1
+  # retry report §Follow-up).
+  cache: true
+  cache_params:
+    type: redis
+    host: redis
+    port: 6379
+    supported_call_types: ["acompletion", "completion"]
+    ttl: 300
+  default_internal_user_params:
+    user_role: "internal_user"
+    max_parallel_requests: 64
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # salt_key + DB persistence stay disabled — existing proxy runs without them,
+  # enabling now would trigger schema mutation against shared kycai DB.
+  # salt_key: os.environ/LITELLM_SALT_KEY
+  # database_url: os.environ/DATABASE_URL
+  store_model_in_db: false
+  ui_access_mode: admin_only
+  proxy_budget_rescheduler_min_time: 597
+  proxy_budget_rescheduler_max_time: 605
+  # Disabled 2026-04-25 morning critical-path. Probes were costing ~$13/mo
+  # on OpenRouter-managed models with no operational benefit:
+  #   - latency-based-routing draws latency data from real success_handler
+  #     events, NOT health probes (verified in
+  #     litellm/router_strategy/lowest_latency.py line ~85)
+  #   - Local vLLM containers are already covered by docker healthchecks in
+  #     docker-compose.models.v2.yml (visible as `(healthy)` in `docker ps`)
+  #   - Managed providers (OR + DeepSeek/Anthropic via OR) fail-fast via
+  #     num_retries: 2 reactively on 5xx — no proactive ping needed
+  #   - Bonus: cloud_call_log was getting 3-4 phantom probe rows per minute
+  #     (164k/year) which obscured real user-attributable cost; gone now
+  background_health_checks: false
+  # health_check_interval: 60   # no longer relevant when background_health_checks=false
+  alerting: []
+  max_parallel_requests: 128
+  global_max_parallel_requests: 256

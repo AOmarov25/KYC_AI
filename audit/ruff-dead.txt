@@ -1,0 +1,4 @@
+3	ERA001	[ ] commented-out-code
+1	RUF100	[*] unused-noqa
+Found 4 errors.
+[*] 1 fixable with the `--fix` option.

@@ -1,0 +1,170 @@
+groups:
+  - name: kycai.availability
+    rules:
+      - alert: KycAIAPIDown
+        expr: min_over_time(up{job=~"api-blue|api-green"}[5m]) == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: kycai-api
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "KycAI API availability below target"
+          description: "API target down for more than 5 minutes"
+
+      - alert: CriticalDependencyReadinessError
+        expr: increase(kycai_api_requests_total{route="/health/ready",status=~"5.."}[5m]) > 10
+        for: 5m
+        labels:
+          severity: critical
+          service: readiness
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "Critical readiness errors"
+          description: "Readiness endpoint returns 5xx for critical dependency outages"
+
+      - alert: TelegramBotDown
+        expr: up{job="telegram-bot"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: kycai-telegram
+          runbook: docs/ops/runbooks/runbook-bot-lag.md
+        annotations:
+          summary: "Telegram bot endpoint down"
+          description: "telegram-bot metrics endpoint unavailable"
+
+      - alert: APILatencyP95High
+        expr: histogram_quantile(0.95, sum by (le) (rate(kycai_api_latency_ms_bucket[5m]))) > 1000
+        for: 5m
+        labels:
+          severity: critical
+          service: kycai-api
+          runbook: docs/ops/runbooks/runbook-api-down.md
+        annotations:
+          summary: "API p95 latency high"
+          description: "API p95 latency > 1s for 5m"
+
+      - alert: ReadinessDegradedNonCritical
+        expr: increase(kycai_api_requests_total{route="/health/ready",status="200"}[15m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: readiness
+          runbook: docs/ops/runbooks/runbook-bot-lag.md
+        annotations:
+          summary: "Service in degraded readiness mode"
+          description: "Non-critical dependencies (LLM/embedder) are degraded"
+
+      - alert: VaultErrorRateHigh
+        expr: increase(kycai_api_requests_total{route="/health/ready",status=~"5.."}[10m]) > 25
+        for: 10m
+        labels:
+          severity: critical
+          service: vault
+          runbook: docs/ops/runbooks/runbook-vault-issues.md
+        annotations:
+          summary: "Vault-related readiness failures"
+          description: "Readiness indicates persistent critical failures likely tied to Vault"
+
+      - alert: PostgresExporterDown
+        expr: up{job="postgres-exporter"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: postgres
+        annotations:
+          summary: "Postgres exporter is down"
+          description: "postgres-exporter endpoint is unavailable"
+
+      - alert: NodeExporterDown
+        expr: up{job="node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: docker-host
+        annotations:
+          summary: "Node exporter is down"
+          description: "node-exporter endpoint is unavailable"
+
+      - alert: VaultProbeFailed
+        expr: probe_success{job="blackbox-services",instance="http://vault:8200/v1/sys/health"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: vault
+        annotations:
+          summary: "Vault probe failed"
+          description: "Vault /v1/sys/health is not reachable or non-2xx"
+
+      - alert: LiteLLMProbeFailed
+        expr: probe_success{job="blackbox-services",instance="http://litellm-proxy:4000/health/liveliness"} == 0
+        for: 3m
+        labels:
+          severity: warning
+          service: litellm
+        annotations:
+          summary: "LiteLLM probe failed"
+          description: "LiteLLM /health/liveliness is failing"
+
+      - alert: HighContainerMemoryUsage
+        expr: (container_memory_working_set_bytes{id="/"} / machine_memory_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          service: host
+          runbook: docs/ops/runbooks/runbook-db-saturation.md
+        annotations:
+          summary: "Host memory pressure high"
+          description: "Memory usage above 85% for 5 minutes"
+
+  - name: kycai.slo
+    rules:
+      - alert: APIHigh5xxErrorRate
+        expr: |
+          (
+            sum(rate(kycai_api_requests_total{status=~"5..",route!~"/health.*|/metrics|/internal/startup-report"}[5m]))
+            /
+            sum(rate(kycai_api_requests_total{route!~"/health.*|/metrics|/internal/startup-report"}[5m]))
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: critical
+          service: kycai-api
+          slo: error-rate
+        annotations:
+          summary: "API 5xx error budget burn"
+          description: "5xx ratio is above 1% for 10 minutes"
+
+      - alert: APIHighP99Latency
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (
+              rate(kycai_api_latency_ms_bucket{route!~"/health.*|/metrics|/internal/startup-report"}[5m])
+            )
+          ) > 500
+        for: 10m
+        labels:
+          severity: warning
+          service: kycai-api
+          slo: latency
+        annotations:
+          summary: "API p99 latency SLO violation"
+          description: "API p99 latency is above 500ms for 10 minutes"
+
+      - alert: ZeroClawHighErrorRate
+        expr: |
+          (
+            sum(rate(kycai_api_requests_total{route=~"/api/zeroclaw.*",status=~"5.."}[5m]))
+            /
+            sum(rate(kycai_api_requests_total{route=~"/api/zeroclaw.*"}[5m]))
+          ) > 0.02
+        for: 10m
+        labels:
+          severity: warning
+          service: zeroclaw
+          slo: error-rate
+        annotations:
+          summary: "ZeroClaw API high error rate"
+          description: "5xx ratio for /api/zeroclaw endpoints is above 2%"

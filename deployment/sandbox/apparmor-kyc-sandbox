@@ -1,0 +1,79 @@
+# AppArmor profile for kyc-sandbox containers.
+#
+# Paired with the seccomp profile in deployment/sandbox/seccomp.json and
+# cap-drop=ALL. AppArmor adds a filesystem-access layer that seccomp
+# can't: syscalls get through, but the LSM denies access to sensitive
+# kernel-surfaces inside /sys, /proc, and the host's /var/run/docker.sock.
+#
+# Install + load (idempotent):
+#   sudo install -m 0644 deployment/sandbox/apparmor-kyc-sandbox \
+#        /etc/apparmor.d/kyc-sandbox
+#   sudo apparmor_parser -r -W /etc/apparmor.d/kyc-sandbox
+#
+# After install, attach via docker run:
+#   --security-opt apparmor=kyc-sandbox
+
+#include <tunables/global>
+
+profile kyc-sandbox flags=(attach_disconnected,mediate_deleted) {
+
+    #include <abstractions/base>
+
+    # ── processes + kernel namespace ─────────────────────────────────────────
+    # The container kernel has been instructed (via seccomp + cap-drop) to
+    # refuse new namespaces, but defense in depth: deny any ptrace, kernel
+    # module ops, reboot, and key-management from the AA side too.
+    deny capability sys_module,
+    deny capability sys_boot,
+    deny capability sys_rawio,
+    deny capability sys_pacct,
+    deny capability sys_tty_config,
+    deny capability mknod,
+    deny capability mac_admin,
+    deny capability mac_override,
+    deny capability audit_write,
+    deny capability audit_control,
+    deny capability audit_read,
+
+    deny ptrace (read,trace,tracedby,readby),
+
+    # ── filesystem: deny all the paths that leak host state ──────────────────
+    deny /sys/**/kernel/**         rw,
+    deny /sys/**/module/**         rw,
+    deny /sys/fs/cgroup/**         w,       # can read, but not write
+    deny /proc/sysrq-trigger       rw,
+    deny /proc/kcore               rwkl,
+    deny /proc/kallsyms            r,
+    deny /proc/kmem                rw,
+    deny /proc/mem                 rw,
+    deny /proc/sys/**              w,
+    deny /proc/*/attr/**           rw,
+    deny /proc/*/latency_stats     rw,
+    deny /proc/*/sched             rw,
+
+    # Host docker socket — should never be reachable via bind mount, but
+    # deny defensively in case of future misconfig.
+    deny /var/run/docker.sock      rw,
+    deny /run/docker.sock          rw,
+    deny /var/lib/docker/**        rw,
+
+    # Host cloud-metadata (169.254.169.254) accessed as /proc/.../net — deny.
+    deny /proc/*/net/route         w,
+    deny /proc/*/net/ipv4/**       w,
+
+    # Everything else: grant the generic docker-default envelope.
+    # (Mirrors /etc/apparmor.d/docker-default so this profile is a strict
+    # SUPERSET of the docker default in what it denies.)
+    file,
+    umount,
+    pivot_root,
+
+    network,
+
+    signal (send, receive) peer=kyc-sandbox,
+    signal (send, receive) peer=unconfined,
+
+    dbus,
+    unix,
+
+}

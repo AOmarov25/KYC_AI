@@ -1,0 +1,12 @@
+services:
+  api-blue:
+    environment:
+      TELEGRAM_MODE: "webhook"
+
+  api-green:
+    environment:
+      TELEGRAM_MODE: "webhook"
+
+  telegram-bot:
+    environment:
+      TELEGRAM_MODE: "webhook"

@@ -1,0 +1,68 @@
+# ============================================================================
+# llama.cpp ROCm custom build для Radeon RX 7900 XTX (gfx1100, RDNA3)
+# ============================================================================
+# База:   rocm/dev-ubuntu-24.04:6.4-complete (официальный ROCm dev image)
+# Target: gfx1100 (RX 7900 XTX/XT/GRE)
+# Build:  ~15-25 минут на i9-14900KS
+#
+# Актуально на апрель 2026 (ROCm 7.2 можно заменить когда стабилизируется на 7900)
+# ============================================================================
+
+FROM rocm/dev-ubuntu-24.04:6.4-complete
+
+ARG LLAMACPP_REPO=https://github.com/ggml-org/llama.cpp.git
+ARG LLAMACPP_BRANCH=master
+ARG ROCM_ARCH=gfx1100
+ARG MAX_JOBS=8
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PATH="/opt/rocm/bin:${PATH}"
+ENV LD_LIBRARY_PATH="/opt/rocm/lib:${LD_LIBRARY_PATH}"
+
+# ---- Системные зависимости ----
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git cmake ninja-build build-essential \
+      curl ca-certificates jq \
+      libcurl4-openssl-dev libssl-dev \
+      python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+# ---- Клонируем llama.cpp ----
+RUN git clone --depth 1 --branch ${LLAMACPP_BRANCH} ${LLAMACPP_REPO} /workspace/llama.cpp
+
+WORKDIR /workspace/llama.cpp
+
+# ---- Сборка с ROCm/HIP ----
+# Флаги:
+#   GGML_HIP=ON            — ROCm backend
+#   AMDGPU_TARGETS=gfx1100 — только RDNA3 (7900 XTX/XT/GRE)
+#   GGML_HIP_ROCWMMA_FATTN=ON — Flash Attention через rocWMMA (gfx1100 supported)
+#   LLAMA_CURL=ON          — для --hf-repo download (не обязательно, модели положим локально)
+RUN mkdir -p build && cd build && \
+    cmake .. \
+        -G Ninja \
+        -DGGML_HIP=ON \
+        -DAMDGPU_TARGETS=${ROCM_ARCH} \
+        -DGGML_HIP_ROCWMMA_FATTN=ON \
+        -DLLAMA_CURL=ON \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_HIP_ARCHITECTURES=${ROCM_ARCH} \
+    && cmake --build . --config Release --parallel ${MAX_JOBS}
+
+# ---- Проверка что бинарник собран ----
+RUN /workspace/llama.cpp/build/bin/llama-cli --version
+
+# ---- Python tools для управления моделями ----
+RUN pip3 install --no-cache-dir --break-system-packages \
+      huggingface_hub[hf_transfer]==0.28.1 \
+      hf_transfer==0.1.9
+
+# ---- PATH для удобства (exec-ing in) ----
+ENV PATH="/workspace/llama.cpp/build/bin:${PATH}"
+
+WORKDIR /workspace
+
+# Дефолтный ENTRYPOINT — не задан, compose задаёт через command:
+CMD ["llama-server", "--help"]

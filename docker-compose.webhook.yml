@@ -1,0 +1,6 @@
+version: "3.8"
+
+services:
+  api-blue:
+    ports:
+      - "8000:8000"

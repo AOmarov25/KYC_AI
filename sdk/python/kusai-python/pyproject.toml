@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kusai-python"
+version = "0.1.0"
+description = "Official Python SDK for the KUSai API (vault, search, wikilinks, revisions)."
+readme = "README.md"
+requires-python = ">=3.10, <4"
+license = { text = "MIT" }
+authors = [{ name = "KUSai Team" }]
+keywords = ["kusai", "api", "sdk", "vault", "notes", "knowledge-management"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = [
+    "httpx >=0.23.0, <0.29.0",
+    "attrs >=22.2.0",
+    "python-dateutil >=2.8.0, <3",
+]
+
+[project.urls]
+Homepage = "https://kusai.ai"
+# Placeholder — replace once the SDK repo is cut out of the monorepo.
+Source = "https://github.com/kusai/python-sdk"
+
+[tool.setuptools.packages.find]
+include = ["kusai*"]
+
+[tool.setuptools.package-data]
+kusai = ["py.typed"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "I", "UP"]

@@ -1,0 +1,4 @@
+exceptions:
+  allow_missing_network: {}
+  allow_missing_labels:
+    traefik: true

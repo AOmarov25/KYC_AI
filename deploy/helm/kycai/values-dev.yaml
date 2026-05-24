@@ -1,0 +1,21 @@
+api:
+  image:
+    repository: ghcr.io/example/kycai-api
+    tag: dev
+  env:
+    APP_ENV: development
+  ingress:
+    hosts:
+      - host: kycai.dev.local
+        paths:
+          - path: /
+            pathType: Prefix
+
+openWebUI:
+  enabled: true
+  ingress:
+    hosts:
+      - host: openwebui.dev.local
+        paths:
+          - path: /
+            pathType: Prefix

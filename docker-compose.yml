@@ -1,0 +1,726 @@
+
+# ── Общие настройки для API (чтобы не дублировать) ─────────────────────────
+x-api-base: &api-base
+  build:
+    context: .
+    dockerfile: backend.Dockerfile
+  env_file: .env
+  environment:
+    DATABASE_URL: "postgresql+asyncpg://kycai:kycai@postgres:5432/kycai"
+    REDIS_URL: "redis://redis:6379/0"
+    LITELLM_PROXY_URL: "http://litellm-proxy:4000/v1"
+    API_HOST: "0.0.0.0"
+    API_PORT: "8000"
+    VAULT_ENABLED: "${VAULT_ENABLED:-false}"
+    VAULT_ADDR: "${VAULT_ADDR:-http://vault:8200}"
+    VAULT_TOKEN: "${VAULT_TOKEN:-}"
+  volumes:
+    - ./data/workspaces:/data/workspaces
+    - ./skills:/skills:ro
+    - /var/run/docker.sock:/var/run/docker.sock
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - kus-internal
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "python", "-c",
+           "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+
+services:
+  # ── Crypto payment verifier — see docs/ops/payments-enterprise-hardening.md
+  # The api-v1 service exposes POST /api/billing/webhooks/usdt which accepts
+  # HMAC-SHA256-signed callbacks for all 7 supported networks (USDT TRC20/ERC20,
+  # BTC, LTC, SOL, XRP, BNB). Pair it with one of:
+  #   1. dv.net Cloud Merchant — point its webhook URL at our endpoint
+  #   2. dv-bundle self-host — git clone https://github.com/dv-net/dv-bundle
+  #      (separate compose stack, requires port 80 reallocation)
+  #   3. Custom watcher — small poller container (TODO)
+  #
+  # ── Traefik (reverse proxy) ────────────────────────────────────────────────
+  # Phase 11.5 2026-04-22: bumped v2.10 → v2.11. The v2.10 image uses Docker
+  # client API 1.24, incompatible with the host's Docker Engine 29.1.3 (API
+  # 1.52, minimum supported 1.41). Every docker-provider refresh was being
+  # rejected with "client version too old". v2.11 ships a compatible client.
+  traefik:
+    image: traefik:v2.11
+    command:
+      - "--api.dashboard=true"
+      - "--api.insecure=false"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--entrypoints.web.address=:80"
+      # Для метрик Prometheus (раскомментировать при необходимости)
+      - "--metrics.prometheus=true"
+      - "--metrics.prometheus.addEntryPointsLabels=true"
+      - "--metrics.prometheus.addServicesLabels=true"
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  # ── API blue/green (decommissioned 2026-04-23, Phase 11.6) ────────────────
+  # Both service blocks were removed after 109+ restarts each on the
+  # tiktoken/Mihomo DNS bug that api-v1 sidesteps via explicit dns
+  # override. See docs/dr/decommission-log.md for the decision record
+  # and recovery procedure. Blue/green as a zero-downtime deployment
+  # pattern is out of scope until Phase 13+.
+
+  # ── API v1 (Phase 11.5 /api/v1) ────────────────────────────────────────────
+  # Phase 11.5 2026-04-22: serves the Phase 11 /api/v1/* surface on the
+  # ZeroTier address 10.42.53.183:8001. Distinct from api-blue/green —
+  # those are crash-looping on the tiktoken/Mihomo DNS bug since Phase 11A
+  # (109+ restarts each; cleanup deferred to Phase 11.6).
+  #
+  # External edge: the public hostname `api.kycai.net` is served by a
+  # Cloudflare Tunnel (UUID prefix `efdcead6-…`) running on an
+  # operator-managed host that is a member of the ZeroTier network
+  # 10.42.53.0/24. That host's cloudflared daemon holds the ingress rule
+  # `api.kycai.net → http://10.42.53.183:8001` and routes requests to
+  # this container. See docs/dr/runbooks/api-v1-deployment.md for full
+  # topology and debug procedure.
+  #
+  # Alex1 also runs its own cloudflared systemd service for a separate,
+  # unrelated tunnel — it points at a dead `api.matrixx.website → :8000`
+  # ingress and is not involved in api-v1 routing. Do not confuse the
+  # two daemons when debugging.
+  #
+  # DNS override: the host runs Mihomo with a fake-IP DNS sinkhole that
+  # returns 198.18.0.x for any public domain, which breaks tiktoken's
+  # module-load BPE fetch (openaipublic.blob.core.windows.net). Overriding
+  # to 1.1.1.1/8.8.8.8 at container level bypasses the sinkhole.
+  api-v1:
+    <<: *api-base
+    image: kyc/api-v1:latest
+    container_name: kyc-api-v1-1
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    ports:
+      - "10.42.53.183:8001:8000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.api-v1.rule=PathPrefix(`/api/v1`)"
+      - "traefik.http.routers.api-v1.entrypoints=web"
+      - "traefik.http.routers.api-v1.service=api-v1"
+      - "traefik.http.routers.api-v1.priority=100"
+      - "traefik.http.services.api-v1.loadbalancer.server.port=8000"
+
+
+
+  # Phase 6A — Pushgateway for batch-job metrics (eval runs are
+  # subprocess, their prometheus_client registry dies with the process).
+  prometheus-pushgateway:
+    image: prom/pushgateway:v1.10.0
+    container_name: kyc-pushgateway
+    restart: unless-stopped
+    networks:
+      - kus-internal
+
+  # Phase 6A — daily eval scheduler. Ofelia reads job labels off the
+  # telegram-bot container and runs `docker exec … python -m kycai.eval`
+  # on the configured cron schedule. Keeps the scheduler logic out of
+  # the bot process and out of the host's systemd timers.
+  eval-cron:
+    image: mcuadros/ofelia:latest
+    container_name: kyc-eval-cron
+    restart: unless-stopped
+    depends_on:
+      - telegram-bot
+    command: daemon --docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - kus-internal
+
+  telegram-bot:
+    <<: *api-base
+    image: kycai-telegram:latest
+    command: ["kycai-telegram"]
+    labels:
+      # Phase 6A — daily eval run at 06:00 UTC (ofelia sidecar above).
+      ofelia.enabled: "true"
+      ofelia.job-exec.phase-6a-eval.schedule: "0 6 * * *"
+      ofelia.job-exec.phase-6a-eval.command: "python -m kycai.eval"
+      ofelia.job-exec.phase-6a-eval.tty: "false"
+    # Route outbound Telegram API traffic via Mihomo proxy on the host
+    # (Telegram IPs are filtered by the ISP; direct connect hangs with
+    # errno=11 Network unreachable). host.docker.internal:host-gateway
+    # resolves to the Docker bridge gateway (172.17.0.1 by default),
+    # where Mihomo's mixed-port 7890 is reachable.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Public-DNS override kept because api.telegram.org is DNS-sinkholed
+    # on this host too; TLS CONNECT through the proxy doesn't need local
+    # DNS but aiogram's HTTP client still pre-resolves.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    # aiogram 3.x polling_timeout default is 10s; 30s gives room for
+    # graceful shutdown on docker compose stop.
+    stop_grace_period: 30s
+    ports:
+      - "9108:9108"
+      # Webhook ingress: cloudflared tunnel
+      # (telegram.kycai.net → 10.42.53.183:8081) delivers Telegram
+      # POSTs here. Bind is ZT-facing so the tunnel host (another ZT
+      # peer on 10.42.53.0/24) can reach it; external internet cannot
+      # because 10.42.53.183 is not publicly routable. Plain HTTP — TLS
+      # is terminated at the tunnel edge.
+      - "10.42.53.183:8081:8081"
+    environment:
+      TELEGRAM_METRICS_ENABLED: "true"
+      TELEGRAM_METRICS_HOST: "0.0.0.0"
+      TELEGRAM_METRICS_PORT: "9108"
+      TELEGRAM_PROXY_URL: "${TELEGRAM_PROXY_URL:-http://host.docker.internal:7890}"
+      # Phase 11.7 webhook switch. Leave TELEGRAM_MODE=polling in .env
+      # to revert instantly if Telegram's webhook delivery misbehaves.
+      TELEGRAM_MODE: "${TELEGRAM_MODE:-polling}"
+      TELEGRAM_WEBHOOK_LISTEN_HOST: "0.0.0.0"
+      TELEGRAM_WEBHOOK_LISTEN_PORT: "8081"
+    # Phase 9B hotfix 2026-04-22: the APScheduler backup jobs inside this
+    # container write dumps to /opt/kyc/logs/backups. Without this bind
+    # mount they land on the container's overlay FS and disappear on
+    # every `docker compose up -d --force-recreate telegram-bot` — which
+    # is how the RPO posture has been a fiction since Phase 9B rollout.
+    volumes:
+      - ./logs/backups:/opt/kyc/logs/backups
+      # Phase 6C 2026-04-24: docker.sock bind so the coder agent loop
+      # can spawn per-session sandbox containers via docker-py. The
+      # sandbox containers themselves NEVER see this socket — AppArmor
+      # profile kyc-sandbox explicitly denies /var/run/docker.sock and
+      # the bind is only on the bot service. Risk surface: a code-
+      # injection bug in the bot would grant docker control = host
+      # root. The bot's public surface is /code → coder LLM only.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Sandbox config bind so seccomp.json is resolvable from the host
+      # docker daemon when it reads the path on container start.
+      - /opt/kyc/deployment/sandbox:/opt/kyc/deployment/sandbox:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "print('ok')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  backup-cron:
+    build:
+      context: .
+      dockerfile: backend.Dockerfile
+    env_file: .env
+    command: ["bash", "/workspace/app/scripts/dr/backup_cron.sh"]
+    environment:
+      BACKUP_DIR: "/backups"
+      BACKUP_INTERVAL_S: "${BACKUP_INTERVAL_S:-86400}"
+      COMPOSE_FILE: "/workspace/app/docker-compose.yml"
+      COMPOSE_FILE_PROD: "/workspace/app/docker-compose.prod.yml"
+      BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:-}"
+    group_add:
+      - "${DOCKER_GID:-998}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./backups:/backups
+      - .:/workspace/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  # ── LiteLLM Proxy (общий LLM-шлюз) ────────────────────────────────────────
+  # Image pinned 2026-04-24 (Phase B.1 follow-up) to a specific content
+  # digest — NOT `main-latest`. The floating tag silently shipped a new
+  # "post-migration sanity" step on 2026-04-23/24 that wiped the entire
+  # kycai public schema (full incident: logs/phase-b1-incident.md).
+  # Pinning to a digest plus the DISABLE_SCHEMA_UPDATE env below gives
+  # belt-and-braces protection. The digest resolves to LiteLLM v1.82.6,
+  # image `created: 2026-03-22T06:39:30Z`.
+  # To update: verify against release notes, test in staging, then bump
+  # the digest below. Do NOT revert to `main-latest` without first
+  # separating LiteLLM into its own database.
+  litellm-proxy:
+    # Extended from ghcr.io/berriai/litellm@sha256:7c31... to add
+    # sqlalchemy+asyncpg so the pre-call budget gate can read
+    # user_cloud_budget. See docker/litellm-extended.Dockerfile.
+    build:
+      context: ./docker
+      dockerfile: litellm-extended.Dockerfile
+    image: kyc-litellm-extended:latest
+    env_file: .env
+    environment:
+      # Prisma in LiteLLM expects sync postgres URL (postgresql://...)
+      DATABASE_URL: "${SYNC_DATABASE_URL:-postgresql://kycai:kycai@postgres:5432/kycai}"
+      # Phase B.1 SAFETY PATCH: on 2026-04-24 the "post-migration sanity
+      # check" in the main-latest image generated a migration diff against
+      # LiteLLM's schema.prisma and then ran `prisma db execute` on it,
+      # which DROPPED every table that wasn't part of LiteLLM's own
+      # schema — wiping users, api_keys, user_notes, alembic_version,
+      # apscheduler_jobs, and the rest of kycai's public schema.
+      # See logs/phase-b1-incident.md for full incident.
+      # DISABLE_SCHEMA_UPDATE=True instructs the LiteLLM entrypoint to
+      # skip prisma migrate + the subsequent sanity/diff step entirely.
+      # Required because this DB is shared with the kycai schema.
+      DISABLE_SCHEMA_UPDATE: "True"
+      REMOTE_8B_MODEL: "${REMOTE_8B_MODEL:-hosted_vllm/dphn/Dolphin3.0-Llama3.1-8B}"
+      REMOTE_8B_API_BASE: "${REMOTE_8B_API_BASE:-http://vllm-8b:8001/v1}"
+      REMOTE_24B_MODEL: "${REMOTE_24B_MODEL:-hosted_vllm/dphn/Dolphin-Mistral-24B-Venice-Edition}"
+      REMOTE_24B_API_BASE: "${REMOTE_24B_API_BASE:-http://vllm-24b:8002/v1}"
+      REMOTE_70B_MODEL: "${REMOTE_70B_MODEL:-hosted_vllm/REMOTE_70B_PLACEHOLDER}"
+      REMOTE_70B_API_BASE: "${REMOTE_70B_API_BASE:-https://REMOTE_70B_PLACEHOLDER/v1}"
+      REMOTE_70B_API_KEY: "${REMOTE_70B_API_KEY:-}"
+      REMOTE_VISION_MODEL: "${REMOTE_VISION_MODEL:-hosted_vllm/Qwen/Qwen2.5-VL-7B-Instruct}"
+      REMOTE_VISION_API_BASE: "${REMOTE_VISION_API_BASE:-http://vllm-24b:8002/v1}"
+      REMOTE_EMBED_MODEL: "${REMOTE_EMBED_MODEL:-hosted_vllm/BAAI/bge-m3}"
+      REMOTE_EMBED_API_BASE: "${REMOTE_EMBED_API_BASE:-http://vllm-8b:8001/v1}"
+      LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:-}"
+    volumes:
+      - ./litellm-config.yaml:/app/config.yaml
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    ports:
+      - "4000:4000"   # можно убрать, если не нужен внешний доступ
+    networks:
+      - kus-internal
+    # Mirror of telegram-bot's egress fix (Stage 5 real activation):
+    # the host's Mihomo proxy DNS-hijacks openrouter.ai to fake-IP
+    # 198.18.0.234. Override container DNS to 1.1.1.1 / 8.8.8.8 so
+    # OpenRouter resolves to a real IP and direct egress works.
+    # extra_hosts kept as defense-in-depth for any service that needs
+    # to reach Mihomo's mixed-port 7890 explicitly via host-gateway.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    # Note: litellm-proxy has no hard depends_on — vllm-reasoning/vllm-coder
+    # live in docker-compose.models.v2.yml with their own healthchecks, and
+    # kus-chat routing targets Alex2 via REMOTE_CHAT_API_BASE default.
+
+  # vllm-8b + vllm-24b definitions removed 2026-04-19 (CN-1.3).
+  # The new 3-model stack (vllm-reasoning, vllm-coder on Alex1; llama.cpp on
+  # Alex2) is defined in docker-compose.models.v2.yml + deployment/alex2/.
+  # Legacy kus-ai-*/REMOTE_*_API_BASE env vars on litellm-proxy are kept for
+  # backwards compat with api-blue/green; their full decommission is tracked
+  # separately (see REFACTOR_AUDIT.md §3.2 — Phase 3 kus-ai cleanup).
+
+  # ── vLLM 70B (мощная модель) ───────────────────────────────────────────────
+  # Временно отключена (закомментирована). Чтобы включить – раскомментируйте.
+  # vllm-70b:
+  #   image: vllm/vllm-openai:latest
+  #   runtime: nvidia
+  #   environment:
+  #     NVIDIA_VISIBLE_DEVICES: all
+  #     HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+  #   command:
+  #     - --model=unsloth/Qwen3-Coder-Next
+  #     - --port=8003
+  #     - --host=0.0.0.0
+  #     - --max-model-len=4096
+  #     - --gpu-memory-utilization=0.90
+  #     - --enable-auto-tool-choice
+  #     - --tool-call-parser=hermes
+  #     - --trust-remote-code
+  #     - --quantization=gptq
+  #   ports:
+  #     - "8003:8003"
+  #   volumes:
+  #     - hf_cache:/root/.cache/huggingface
+  #   networks:
+  #     - kus-internal
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "curl -sf http://localhost:8003/health || exit 1"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 5
+  #     start_period: 300s
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: 1
+  #             capabilities: [gpu]
+
+
+
+  kafka:
+    image: redpandadata/redpanda:v24.2.8
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr=PLAINTEXT://kafka:9092
+    ports:
+      - "9092:9092"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+      - "${MONITORING_BIND_IP:-100.81.35.71}:9090:9090"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    depends_on:
+      - traefik
+      - cadvisor
+      - alertmanager
+      - postgres-exporter
+      - node-exporter
+      - blackbox-exporter
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    # Alertmanager не поддерживает env-expansion в YAML нативно (в отличие
+    # от Prometheus), а образ минимальный — нет envsubst. Рендерим конфиг
+    # через sed на старте и передаём результат alertmanager'у.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        sed -e 's|$${ALERTMANAGER_TELEGRAM_BOT_TOKEN}|'"$$ALERTMANAGER_TELEGRAM_BOT_TOKEN"'|g' \
+            -e 's|$${ALERTMANAGER_TELEGRAM_CHAT_ID}|'"$$ALERTMANAGER_TELEGRAM_CHAT_ID"'|g' \
+            -e 's|$${ALERTMANAGER_TELEGRAM_THREAD_ID}|'"$$ALERTMANAGER_TELEGRAM_THREAD_ID"'|g' \
+            /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.rendered.yml && \
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.rendered.yml --storage.path=/alertmanager
+    command: []
+    environment:
+      ALERTMANAGER_TELEGRAM_BOT_TOKEN: ${ALERTMANAGER_TELEGRAM_BOT_TOKEN:-REPLACE_ME_TELEGRAM_BOT_TOKEN}
+      ALERTMANAGER_TELEGRAM_CHAT_ID: ${ALERTMANAGER_TELEGRAM_CHAT_ID:-REPLACE_ME_TELEGRAM_CHAT_ID}
+      ALERTMANAGER_TELEGRAM_THREAD_ID: ${ALERTMANAGER_TELEGRAM_THREAD_ID:-0}
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+      - "${MONITORING_BIND_IP:-100.81.35.71}:9093:9093"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    ports:
+      - "8088:8080"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      DATA_SOURCE_NAME: "postgresql://kycai:kycai@postgres:5432/kycai?sslmode=disable"
+    ports:
+      - "9187:9187"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    command:
+      - "--path.rootfs=/host"
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    ports:
+      - "9100:9100"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.25.0
+    ports:
+      - "9115:9115"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  # Phase 9C — business metrics exporter (MAU/WAU, vault usage, revenue est.).
+  # Decoupled from the telegram-bot process so scheduler blips or bot restarts
+  # cannot create gaps in business-facing gauges. SELECT-only against kycai
+  # DB; the exporter forces `SET TRANSACTION READ ONLY` on every session.
+  metrics-exporter:
+    build:
+      context: ./monitoring/metrics-exporter
+    container_name: kyc-metrics-exporter
+    environment:
+      DATABASE_URL: "postgresql://kycai:kycai@postgres:5432/kycai"
+      METRICS_PORT: "9201"
+      UPDATE_INTERVAL_SECONDS: "${METRICS_EXPORTER_INTERVAL:-60}"
+      REVENUE_PRO_USD: "${REVENUE_PRO_USD:-20}"
+      REVENUE_ZEROCLAW_USD: "${REVENUE_ZEROCLAW_USD:-50}"
+      REVENUE_ENTERPRISE_USD: "${REVENUE_ENTERPRISE_USD:-500}"
+    ports:
+      - "127.0.0.1:9201:9201"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.1.4
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "${MONITORING_BIND_IP:-100.81.35.71}:3000:3000"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.5.10
+    profiles: ["webui"]
+    environment:
+      ENABLE_SIGNUP: "false"
+      WEBUI_AUTH: "true"
+      WEBUI_SECRET_KEY: ${OPEN_WEBUI_SECRET_KEY:-REPLACE_ME_OPEN_WEBUI_SECRET_KEY}
+      OPENAI_API_BASE_URL: ${LITELLM_PROXY_URL:-http://litellm-proxy:4000/v1}
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-REPLACE_ME_LITELLM_MASTER_KEY}
+    ports:
+      - "3001:8080"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    depends_on:
+      - litellm-proxy
+
+  vault:
+    image: hashicorp/vault:1.17
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    command: server -dev
+    volumes:
+      - vault_data:/vault/file
+      - ./vault:/vault/logs
+    ports:
+      - "8200:8200"
+    networks:
+      - kus-internal
+    restart: unless-stopped
+
+  # ── Postgres + pgvector ────────────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: kycai
+      POSTGRES_PASSWORD: kycai
+      POSTGRES_DB: kycai
+    ports:
+      - "5432:5432"   # для внешних подключений (можно убрать)
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kycai -d kycai"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  # ── Redis ──────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      # Loopback-only — other containers reach redis via `redis://kyc-redis:6379`
+      # on the kus-internal bridge. Host-side 127.0.0.1:6379 exists for local
+      # debug tools (redis-cli, RedisInsight) but is not reachable from the
+      # external network. See audit/refactor-proposals.md INT-2 item #1.
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --save 60 1 --loglevel warning
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── Nextcloud per-user encrypted storage (Phase 12) ────────────────────────
+  # Single Nextcloud instance with per-user accounts. Server-side encryption
+  # with per-user keys (master-key disabled) is enabled by the post-install
+  # hook ``scripts/cloud/post_install.sh``. Default quota of 2 GB lands on
+  # every user we provision via the Provisioning OCS API. Backed by SQLite
+  # (file inside the container volume) — fewer moving parts than a separate
+  # postgres DB at this user count; can be migrated via ``occ db:convert-type``
+  # if the tier ever scales beyond ~30 active users.
+  nextcloud:
+    image: nextcloud:30-apache
+    container_name: kyc-nextcloud
+    environment:
+      SQLITE_DATABASE: nextcloud
+      NEXTCLOUD_ADMIN_USER: "${NEXTCLOUD_ADMIN_USER:-kycai-admin}"
+      NEXTCLOUD_ADMIN_PASSWORD: "${NEXTCLOUD_ADMIN_PASSWORD:-please-set-in-env}"
+      NEXTCLOUD_TRUSTED_DOMAINS: "nextcloud localhost 127.0.0.1"
+      REDIS_HOST: redis
+      REDIS_HOST_PORT: "6379"
+      OVERWRITEPROTOCOL: "http"
+      # The bot reaches the OCS+WebDAV endpoints via the kus-internal
+      # bridge as ``http://nextcloud``; OVERWRITEHOST keeps generated
+      # share links pointing at the same hostname.
+      OVERWRITEHOST: "nextcloud"
+    volumes:
+      - nextcloud_data:/var/www/html
+      - ./scripts/cloud/post_install.sh:/docker-entrypoint-hooks.d/post-installation/01-kycai-init.sh:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - kus-internal
+    restart: unless-stopped
+    ports:
+      # Loopback only — admin UI reachable via SSH tunnel /
+      # tailscale, not the public internet.
+      - "127.0.0.1:8181:80"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://localhost/status.php >/dev/null 2>&1 || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  # ── SearXNG internal metasearch aggregator (Phase 5.3) ─────────────────────
+  # Valkey is a BSD-3 licensed Redis fork; used purely as SearXNG's cache.
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: kyc-valkey
+    restart: unless-stopped
+    command: valkey-server --save 30 1 --loglevel warning
+    volumes:
+      - valkey_data:/data
+    networks:
+      - kus-internal
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  searxng:
+    image: searxng/searxng:2026.4.17-e8299a4c3
+    container_name: kyc-searxng
+    restart: unless-stopped
+    # Host's systemd-resolved stub sinkholes some public DNS queries to
+    # TEST-NET-2 (198.18.0.0/15). Give SearXNG public resolvers so upstream
+    # engine probes (google/bing/ddg/...) can resolve correctly.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    depends_on:
+      valkey:
+        condition: service_healthy
+    environment:
+      SEARXNG_BASE_URL: ${SEARXNG_BASE_URL}
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+      UWSGI_WORKERS: "2"
+      UWSGI_THREADS: "4"
+    volumes:
+      - ./deployment/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./deployment/searxng/limiter.toml:/etc/searxng/limiter.toml:ro
+      - searxng_data:/var/cache/searxng
+    ports:
+      - "127.0.0.1:8888:8080"   # localhost-only; KycAI hits via kus-internal
+    networks:
+      - kus-internal
+    # Real-query healthcheck (not /healthz) — /healthz returns OK before
+    # engines prime, creating a race in Phase-1 verify. start_period=30s
+    # gives engines time to warm up without flapping the healthy state.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://localhost:8080/search?q=test&format=json' | grep -q '\"results\":'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    # Capability-hardening. Entrypoint needs CHOWN (chown -R on the mounted
+    # searxng_data volume), SETGID+SETUID (drop to the searxng user), and
+    # DAC_OVERRIDE (write into /etc/searxng for the per-boot config merge).
+    # no-new-privileges blocks setuid escalation from any vulnerable binary
+    # inside the container.
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETGID", "SETUID", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  kus-internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  hf_cache:          # общий кэш HuggingFace для vLLM
+  vault_data:
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:
+  valkey_data:       # SearXNG cache backend (Phase 5.3)
+  searxng_data:      # uwsgi.ini + runtime state (Phase 5.3)
+  nextcloud_data:    # per-user encrypted storage (Phase 12 cloud tier)

@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  sast-semgrep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep scan (block on ERROR only)
+        uses: returntocorp/semgrep-action@v1
+        with:
+          entryPoint: semgrep
+          args: >-
+            --config p/default
+            --error
+            --severity ERROR
+            --metrics=off
+
+  lint-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: kycai
+          POSTGRES_PASSWORD: kycai
+          POSTGRES_DB: kycai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kycai -d kycai"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      toxiproxy:
+        image: ghcr.io/shopify/toxiproxy:2.11.0
+        ports:
+          - 8474:8474
+    env:
+      DATABASE_URL: postgresql+asyncpg://kycai:kycai@127.0.0.1:5432/kycai
+      MIGRATION_MAX_SECONDS: "45"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]" pytest-cov
+
+      - name: Bootstrap toxiproxy proxies
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8474/version >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -sS -X POST http://127.0.0.1:8474/proxies -H 'Content-Type: application/json' -d '{"name":"postgres","listen":"0.0.0.0:8666","upstream":"127.0.0.1:5432"}'
+          curl -sS -X POST http://127.0.0.1:8474/proxies -H 'Content-Type: application/json' -d '{"name":"redis","listen":"0.0.0.0:8667","upstream":"127.0.0.1:6379"}'
+
+      - name: Chaos infra smoke (toxiproxy)
+        run: python ci/run_toxiproxy_smoke.py
+
+      - name: Ruff check
+        run: ruff check src tests
+
+      - name: Ruff format check
+        run: ruff format --check src tests
+
+      - name: Requirements sync check
+        run: python ci/validate_requirements_sync.py
+
+      - name: Traefik compose security regression check
+        run: python ci/check_traefik_security.py
+
+      - name: Migration contract check
+        run: python ci/check_migrations.py
+
+      - name: Migration runtime check (upgrade/downgrade + budget)
+        run: python ci/run_migration_runtime_check.py
+
+      - name: Run tests with coverage
+        run: pytest --cov=kycai --cov-report=xml -q
+
+  container-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t kycai-api:${{ github.sha }} -f backend.Dockerfile .
+      - name: Trivy image scan (block on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: kycai-api:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: 1
+          ignore-unfixed: true

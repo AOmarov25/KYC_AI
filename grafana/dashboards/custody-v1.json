@@ -1,0 +1,129 @@
+{
+  "uid": "custody-v1",
+  "title": "Custody V1 — TSS + Withdrawals",
+  "tags": ["custody", "tss"],
+  "timezone": "browser",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "panels": [
+    {
+      "type": "stat",
+      "title": "TSS share_loaded (per node)",
+      "id": 1,
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "tss_share_loaded", "refId": "A", "legendFormat": "{{node}}"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {"type": "value", "options": {"0": {"text": "SEALED", "color": "red"}}},
+            {"type": "value", "options": {"1": {"text": "LOADED", "color": "green"}}}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}
+        }
+      },
+      "options": {"colorMode": "background", "graphMode": "none"}
+    },
+    {
+      "type": "timeseries",
+      "title": "TSS sign ops (rate, per result)",
+      "id": 2,
+      "gridPos": {"x": 8, "y": 0, "w": 8, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum by (result) (rate(tss_sign_ops_total[5m]))", "refId": "A", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "TSS peer handshake failures (rate, per peer)",
+      "id": 3,
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum by (peer) (rate(tss_peer_handshake_failures_total[5m]))", "refId": "A", "legendFormat": "{{peer}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Custody scanner lag (blocks behind tip, per chain)",
+      "id": 4,
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 5},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "custody_scanner_lag_blocks", "refId": "A", "legendFormat": "{{chain}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Withdrawal status (count per status)",
+      "id": 5,
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 5},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "custody_withdrawal_total{status=~\".+\"}", "refId": "A", "legendFormat": "{{status}}"}
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Custody balances (per chain × asset)",
+      "id": 6,
+      "gridPos": {"x": 0, "y": 9, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "custody_balance_smallest{}", "refId": "A", "format": "table", "instant": true}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Audit event rate (last 1h, per type)",
+      "id": 7,
+      "gridPos": {"x": 12, "y": 9, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum by (event_type) (rate(custody_audit_events_total[1h]))", "refId": "A", "legendFormat": "{{event_type}}"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Vault sealed?",
+      "id": 8,
+      "gridPos": {"x": 0, "y": 15, "w": 6, "h": 3},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "vault_core_unsealed", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {"type": "value", "options": {"0": {"text": "SEALED", "color": "red"}}},
+            {"type": "value", "options": {"1": {"text": "UNSEALED", "color": "green"}}}
+          ]
+        }
+      },
+      "options": {"colorMode": "background"}
+    },
+    {
+      "type": "stat",
+      "title": "Withdrawals queue depth (status=requested|approved|broadcast)",
+      "id": 9,
+      "gridPos": {"x": 6, "y": 15, "w": 6, "h": 3},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"expr": "sum(custody_withdrawal_total{status=~\"requested|approved|broadcast\"})", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 5}, {"color": "red", "value": 20}]}
+        }
+      },
+      "options": {"colorMode": "background", "graphMode": "area"}
+    }
+  ]
+}

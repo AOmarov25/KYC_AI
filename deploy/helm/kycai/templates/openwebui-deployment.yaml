@@ -1,0 +1,48 @@
+{{- if .Values.openWebUI.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kycai.fullname" . }}-openwebui
+spec:
+  replicas: {{ .Values.openWebUI.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "kycai.name" . }}
+      app.kubernetes.io/component: openwebui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "kycai.name" . }}
+        app.kubernetes.io/component: openwebui
+    spec:
+      containers:
+        - name: openwebui
+          image: "{{ .Values.openWebUI.image.repository }}:{{ .Values.openWebUI.image.tag }}"
+          imagePullPolicy: {{ .Values.openWebUI.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.openWebUI.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.openWebUI.resources | nindent 12 }}
+          ports:
+            - containerPort: {{ .Values.openWebUI.service.port }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.openWebUI.livenessProbe.path }}
+              port: {{ .Values.openWebUI.service.port }}
+            initialDelaySeconds: {{ .Values.openWebUI.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.openWebUI.livenessProbe.periodSeconds }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.openWebUI.readinessProbe.path }}
+              port: {{ .Values.openWebUI.service.port }}
+            initialDelaySeconds: {{ .Values.openWebUI.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.openWebUI.readinessProbe.periodSeconds }}
+          env:
+            {{- range $k, $v := .Values.openWebUI.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ include "kycai.fullname" . }}-openwebui-secrets
+{{- end }}

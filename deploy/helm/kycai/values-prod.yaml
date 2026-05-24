@@ -1,0 +1,26 @@
+api:
+  env:
+    APP_ENV: production
+    REMOTE_70B_ENABLED: "true"
+    REMOTE_70B_API_BASE: https://llm.api.provider.com/v1
+    REMOTE_70B_MODEL: provider-70b-instruct
+    REMOTE_70B_TIMEOUT_S: "35"
+    PAYMENTS_USDT_ENABLED: "true"
+    PAYMENTS_USDT_REQUIRED_CONFIRMATIONS: "6"
+    PAYMENTS_WEBHOOK_RETRY_MAX_ATTEMPTS: "3"
+
+openWebUI:
+  enabled: true
+  ingress:
+    enabled: true
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: websecure
+      traefik.ingress.kubernetes.io/router.middlewares: "security-headers@file,rate-limit-ui@file"
+      traefik.ingress.kubernetes.io/router.tls: "true"
+
+payments:
+  enabled: true
+  usdt:
+    tron_wallet: TXYZ_PROD_PLACEHOLDER
+    erc20_wallet: 0x123_PROD_PLACEHOLDER
+    webhook_secret: REPLACE_ME_USDT_WEBHOOK_SECRET
